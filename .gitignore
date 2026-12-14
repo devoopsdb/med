@@ -1,0 +1,38 @@
+# --- Node / npm ---
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+*.tsbuildinfo
+
+# --- Фронтенд: сборка Vite ---
+dist/
+dist-ssr/
+.svelte-kit/
+
+# --- Rust / Tauri ---
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# --- Окружение и секреты ---
+.env
+.env.*
+!.env.example
+
+# --- Локальные выгрузки приложения ---
+# отчёты, генерируемые при запуске (export.rs)
+src-tauri/*.xlsx
+# БД rusqlite: WAL-режим (db.rs) создаёт рядом -wal/-shm/-journal
+*.db*
+*.sqlite*
+
+# --- Инструменты / агенты ---
+.pi/tasks/
+.vscode/
+.idea/
+
+# --- ОС ---
+.DS_Store
+Thumbs.db
+desktop.ini

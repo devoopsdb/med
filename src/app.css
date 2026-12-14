@@ -1,0 +1,416 @@
+:root {
+  /* Action Blue and focus */
+  --action-blue: #0066cc;
+  --focus-blue: #0071e3;
+  --link-dark: #2997ff;
+
+  /* Ink and surfaces */
+  --ink: #1d1d1f;
+  --ink-secondary: #515154;
+  --ink-tertiary: #86868b;
+  --white: #ffffff;
+  --surface-muted: #f5f5f7;
+  --surface-dark: #272729;
+  --surface-tile-2: #2a2a2c;
+  --surface-black: #000000;
+  --border: #e0e0e0;
+  --border-dark: rgba(255, 255, 255, 0.12);
+  --text-muted-dark: #cccccc;
+
+  /* Restrained destructive/validation red */
+  --error: #d70015;
+  --error-hover: #b80012;
+  --error-dark: #ff453a;
+
+  /* Radii */
+  --radius-card: 18px;
+  --radius-input: 11px;
+  --radius-pill: 9999px;
+
+  /* Typography */
+  --font-stack: "Inter", system-ui, -apple-system, BlinkMacSystemFont,
+    "SF Pro Display", "SF Pro Text", sans-serif;
+  --line-height: 1.44;
+
+  color-scheme: light;
+  font-family: var(--font-stack);
+  font-size: 17px;
+  line-height: var(--line-height);
+  color: var(--ink);
+  background: var(--white);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+@supports (font-variation-settings: normal) {
+  :root {
+    font-feature-settings: "ss03";
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--white);
+  min-width: 900px;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 0;
+  color: var(--ink);
+}
+
+h1 {
+  font-size: 32px;
+  line-height: 1.15;
+}
+
+h2 {
+  font-size: 24px;
+  line-height: 1.2;
+}
+
+h3 {
+  font-size: 19px;
+  line-height: 1.3;
+}
+
+p {
+  margin: 0;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+/* Pill buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 18px;
+  border-radius: var(--radius-pill);
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  transition:
+    transform 120ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.btn-primary {
+  background: var(--action-blue);
+  color: var(--white);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #0058b0;
+}
+
+.btn-secondary {
+  background: var(--surface-muted);
+  color: var(--ink);
+  border: 1px solid var(--border);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: #ececee;
+}
+
+.btn-dark {
+  background: var(--ink);
+  color: var(--white);
+}
+
+.btn-dark:hover:not(:disabled) {
+  background: #333336;
+}
+
+.btn-quiet {
+  color: var(--action-blue);
+  padding: 0 10px;
+}
+
+.btn-link-danger {
+  color: var(--error);
+  padding: 0 10px;
+}
+
+.btn-sm {
+  min-height: 30px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+/* Inputs */
+.input {
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-input);
+  background: var(--white);
+  font-size: 17px;
+  letter-spacing: -0.01em;
+  outline: none;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.input::placeholder {
+  color: var(--ink-tertiary);
+}
+
+.input:focus {
+  border-color: var(--focus-blue);
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.14);
+}
+
+.input[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.input:disabled {
+  background: var(--surface-muted);
+  color: var(--ink-tertiary);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.field-label {
+  font-size: 14px;
+  color: var(--ink-secondary);
+  letter-spacing: -0.01em;
+}
+
+.field-error {
+  font-size: 14px;
+  color: var(--error);
+}
+
+/* Surfaces */
+.card {
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.section-dark {
+  background: var(--surface-dark);
+  color: var(--white);
+}
+
+/* Section cards */
+.section-card {
+  padding: 24px;
+  overflow: hidden;
+}
+
+.section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 16px;
+}
+
+.section-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.section-hint {
+  max-width: 640px;
+}
+
+/* Text and cell helpers */
+.muted {
+  color: var(--ink-secondary);
+  font-size: 14px;
+}
+
+.numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.actions .btn + .btn {
+  margin-left: 6px;
+}
+
+/* Кнопки в ячейке действий компактнее, чтобы пара влезала в колонку */
+.actions .btn {
+  padding: 0 10px;
+}
+
+.inline-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 640px;
+}
+
+.inline-form .input {
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: 14px;
+}
+
+/* Overlays and dialogs */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.32);
+}
+
+.modal {
+  width: min(520px, 100%);
+  padding: 26px;
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.modal h2 {
+  margin-bottom: 12px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.btn-danger {
+  background: var(--error);
+  color: var(--white);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--error-hover);
+}
+
+/* Tables */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+
+.table th {
+  text-align: left;
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: 0;
+  color: var(--ink-secondary);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  /* Заголовки не переносятся: «Temp., °C» в две строки ломает шапку. */
+  white-space: nowrap;
+}
+
+.table th.numeric {
+  text-align: right;
+}
+
+.table td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.table tbody tr:hover {
+  background: var(--surface-muted);
+}
+
+/* Utility */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.empty-note {
+  color: var(--ink-secondary);
+  font-size: 14px;
+  padding: 28px 12px;
+  text-align: center;
+}
+
+/* Scrollbars keep the chrome quiet */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #c7c7cc;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}

@@ -1,0 +1,9 @@
+# Единый перевод строк — LF в репозитории и в рабочей копии
+* text=auto eol=lf
+
+# Бинарные файлы
+*.png binary
+*.ico binary
+*.icns binary
+*.xlsx binary
+*.woff2 binary

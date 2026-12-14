@@ -1,0 +1,37 @@
+[package]
+name = "med"
+version = "1.0.0"
+description = "Med — учёт выдачи лекарств"
+authors = ["Med"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "med_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = "0.4"
+rust_xlsxwriter = "0.96"
+
+# Только для тестов: читаем реальный .xlsx как zip и проверяем ячейки.
+# Обе библиотеки уже присутствуют в Cargo.lock транзитивно (их тянет
+# rust_xlsxwriter), поэтому новых загрузок не появляется.
+[dev-dependencies]
+zip = "7"
+quick-xml = "0.42"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
