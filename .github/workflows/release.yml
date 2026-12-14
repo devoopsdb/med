@@ -232,14 +232,17 @@ jobs:
     if: needs.prepare.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
+      # Без checkout у gh нет git-контекста, поэтому репозиторий задаём явно.
       - name: Verify assets and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           tag="v${VERSION}"
-          assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+          assets="$(gh release view "$tag" -R "$REPO" \
+            --json assets --jq '.assets[].name')"
           echo "$assets"
 
           grep -qx 'latest.json' <<< "$assets" || {
@@ -254,4 +257,4 @@ jobs:
           done
 
           # Draft прячется от releases/latest, поэтому публикуем последним.
-          gh release edit "$tag" --draft=false
+          gh release edit "$tag" -R "$REPO" --draft=false
