@@ -44,6 +44,28 @@ jobs:
             librsvg2-dev \
             patchelf \
             libgtk-3-dev
+      - name: Validate signing key
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::Секрет TAURI_SIGNING_PRIVATE_KEY пуст или не задан"
+            exit 1
+          fi
+          # Ключ minisign в base64 начинается с dW50cnVzdGVk, открытым
+          # текстом — с `untrusted comment:`. Путь к файлу не подходит никогда.
+          case "$KEY" in
+            dW50cnVzdGVk*|*untrusted\ comment:*) ;;
+            *)
+              echo "::error::TAURI_SIGNING_PRIVATE_KEY не похож на ключ:"
+              echo "::error::нужно содержимое med-updater.key, а не путь"
+              exit 1
+              ;;
+          esac
+          if [ "${#KEY}" -lt 200 ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY обрезан: слишком короткий"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -132,11 +154,17 @@ jobs:
           некоммерческого использования, включая школы. Коммерческое
           использование — по отдельной лицензии.
           NOTES
-          gh release create "$tag" \
-            --draft \
-            --title "Med v${VERSION}" \
-            --notes-file "$notes" \
-            --target "$(git rev-parse HEAD)"
+          # Повторный прогон после упавшей сборки: черновик уже есть,
+          # `gh release create` упал бы на существующем теге, поэтому берём его.
+          if gh release view "$tag" --json databaseId >/dev/null 2>&1; then
+            echo "Черновик $tag уже есть — переиспользуем"
+          else
+            gh release create "$tag" \
+              --draft \
+              --title "Med v${VERSION}" \
+              --notes-file "$notes" \
+              --target "$(git rev-parse HEAD)"
+          fi
           id="$(gh release view "$tag" --json databaseId --jq .databaseId)"
           echo "id=${id}" >> "$GITHUB_OUTPUT"
 
