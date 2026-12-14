@@ -1,10 +1,11 @@
+use chrono::Local;
 use rusqlite::Connection;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 use tauri::{AppHandle, Manager};
 
-use crate::i18n::{tr1, tr2, Key, Lang};
+use crate::i18n::{tr, tr1, tr2, Key, Lang};
 use crate::text::normalize_key;
 
 pub struct AppState {
@@ -19,9 +20,26 @@ PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 "#;
 
-/// Версия схемы. Любое изменение `SCHEMA` требует инкремента: миграций в
-/// приложении нет, поэтому несовпадение версии означает пересоздание базы.
+/// Текущая версия схемы. Её повышают вместе с шагом в `MIGRATIONS`: данные
+/// старых баз переводятся шагами, а не пересозданием таблиц.
 pub const SCHEMA_VERSION: i64 = 3;
+
+/// Имя файла базы. Резервные копии кладутся рядом с ним же.
+pub const DB_FILE: &str = "medlog.db";
+
+/// Шаги миграции: `(версия, SQL)`, где версия — та, на которую шаг переводит
+/// базу. Шаги применяются подряд и в одной транзакции; каждый новый
+/// `SCHEMA_VERSION` обязан получить свой шаг, иначе данные старых баз некуда
+/// денуть.
+pub const MIGRATIONS: &[(i64, &str)] = &[];
+
+/// Версии, выпущенные до появления миграций: их шагов не существует, раскладка
+/// таблиц другая. Такие базы пересоздаются, но только после копии файла.
+const LEGACY_VERSIONS: [i64; 3] = [0, 1, 2];
+
+/// Резервные копии рядом с базой: префикс имени и сколько штук держим.
+const BACKUP_PREFIX: &str = "medlog.backup-";
+const BACKUP_KEEP: usize = 5;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS students (
@@ -98,27 +116,38 @@ CREATE INDEX IF NOT EXISTS idx_dispensing_medications_medication ON dispensing_m
 CREATE INDEX IF NOT EXISTS idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
 "#;
 
+fn user_tables(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    rows.collect()
+}
+
+/// Версия схемы файла. `0` — база, созданная без версионирования.
+fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+/// Создаёт схему с нуля и сразу фиксирует текущую версию.
+fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(SCHEMA)?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
 /// Сносит все пользовательские таблицы, а не только известные текущей
 /// версии: после смены схемы в файле не должно оставаться ничего лишнего,
 /// включая таблицы предыдущих версий. Имена берутся из `sqlite_master`, не
 /// из пользовательского ввода, и всё равно экранируются.
+///
+/// Внешние ключи отключает вызывающий до транзакции: внутри неё
+/// `PRAGMA foreign_keys` не действует.
 fn reset_schema(conn: &Connection) -> rusqlite::Result<()> {
-    let tables: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-        )?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-
-    // DROP TABLE с включёнными внешними ключами упирается в ссылки между
-    // таблицами, поэтому на время сноса их отключаем.
-    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
-    for table in &tables {
+    for table in user_tables(conn)? {
         let quoted = table.replace('"', "\"\"");
         conn.execute_batch(&format!("DROP TABLE IF EXISTS \"{quoted}\";"))?;
     }
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     Ok(())
 }
 
@@ -163,39 +192,187 @@ pub fn recompute_norms(conn: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// Applies the connection pragmas and creates the schema on a fresh
-/// connection. Kept separate from the file plumbing so it can be tested on
-/// an in-memory database.
+/// Прагмы и схема для пустой базы. Решение о миграции принимает
+/// `open_database`: здесь нет ни пути файла, ни языка сообщений, поэтому
+/// непустая база не трогается вообще — ни одна таблица не снесётся.
 pub fn prepare_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(PRAGMAS)?;
-    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != SCHEMA_VERSION {
-        reset_schema(conn)?;
-        conn.execute_batch(SCHEMA)?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    if user_tables(conn)?.is_empty() {
+        create_schema(conn)?;
     }
-    recompute_norms(conn)?;
     Ok(())
 }
 
-fn database_path(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn database_path(app: &AppHandle, lang: Lang) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_data_dir()
-        .map_err(|e| tr1(Lang::Az, Key::DataDirResolve, e))?;
-    fs::create_dir_all(&dir).map_err(|e| tr2(Lang::Az, Key::DataDirCreate, dir.display(), e))?;
-    Ok(dir.join("medlog.db"))
+        .map_err(|e| tr1(lang, Key::DataDirResolve, e))?;
+    fs::create_dir_all(&dir).map_err(|e| tr2(lang, Key::DataDirCreate, dir.display(), e))?;
+    Ok(dir.join(DB_FILE))
 }
 
-pub fn open_database(path: &Path) -> Result<Connection, String> {
-    let conn = Connection::open(path).map_err(|e| tr2(Lang::Az, Key::DbOpen, path.display(), e))?;
-    prepare_connection(&conn).map_err(|e| tr1(Lang::Az, Key::DbPrepare, e))?;
+/// Открывает базу и доводит её до текущей версии схемы.
+///
+/// Версия читается до прагм: `PRAGMA journal_mode = WAL` пишет в заголовок
+/// файла, а база более новой версии не должна меняться — старая программа
+/// всё равно не сможет с ней работать, но файл останется целым для новой.
+pub fn open_database(path: &Path, lang: Lang) -> Result<Connection, String> {
+    let conn = Connection::open(path).map_err(|e| tr2(lang, Key::DbOpen, path.display(), e))?;
+
+    let version = schema_version(&conn).map_err(|e| tr1(lang, Key::DbPrepare, e))?;
+    if version > SCHEMA_VERSION {
+        return Err(tr(lang, Key::SchemaFromFuture).to_string());
+    }
+    let empty = user_tables(&conn)
+        .map_err(|e| tr1(lang, Key::DbPrepare, e))?
+        .is_empty();
+
+    prepare_connection(&conn).map_err(|e| tr1(lang, Key::DbPrepare, e))?;
+    if !empty && version < SCHEMA_VERSION {
+        upgrade_schema(&conn, path, lang, version)?;
+    }
+
+    recompute_norms(&conn).map_err(|e| tr1(lang, Key::DbPrepare, e))?;
     Ok(conn)
 }
 
-pub fn init_connection(app: &AppHandle) -> Result<Connection, String> {
-    let path = database_path(app)?;
-    open_database(&path)
+/// Поднимает старую базу до текущей версии. Копия файла снимается до любых
+/// изменений: если миграция упадёт, единственный источник данных — этот файл.
+fn upgrade_schema(conn: &Connection, path: &Path, lang: Lang, from: i64) -> Result<(), String> {
+    check_integrity(conn, lang)?;
+    backup_database(conn, path, lang)?;
+
+    if LEGACY_VERSIONS.contains(&from) {
+        // Снос и создание — одной транзакцией: падение между ними оставило бы
+        // файл без таблиц, но с прежней версией, и следующий запуск принял бы
+        // его за пустую новую базу без всякой копии.
+        return recreate_schema(conn, lang);
+    }
+
+    run_migrations(conn, MIGRATIONS, from, SCHEMA_VERSION)
+        .map_err(|e| tr1(lang, Key::MigrationFailed, e))
+}
+
+/// Пересоздаёт схему атомарно: либо старая база цела, либо уже новая.
+fn recreate_schema(conn: &Connection, lang: Lang) -> Result<(), String> {
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .map_err(|e| tr1(lang, Key::MigrationFailed, e))?;
+
+    let result = apply_recreate(conn);
+    let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    result.map_err(|e| tr1(lang, Key::MigrationFailed, e))
+}
+
+fn apply_recreate(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    if let Err(error) = reset_schema(conn).and_then(|()| create_schema(conn)) {
+        conn.execute_batch("ROLLBACK;").ok();
+        return Err(error);
+    }
+    if let Err(error) = conn.execute_batch("COMMIT;") {
+        conn.execute_batch("ROLLBACK;").ok();
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Проверка целостности перед миграцией: битый файл лучше не трогать вообще.
+fn check_integrity(conn: &Connection, lang: Lang) -> Result<(), String> {
+    let result: String = conn
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(|e| tr1(lang, Key::MigrationFailed, e))?;
+    if result != "ok" {
+        return Err(tr1(lang, Key::MigrationFailed, result));
+    }
+    Ok(())
+}
+
+/// Применяет шаги миграции от `from` до `to` одной транзакцией: ошибка любого
+/// шага откатывает всё, база остаётся в исходной версии и рабочем состоянии.
+pub fn run_migrations(
+    conn: &Connection,
+    steps: &[(i64, &str)],
+    from: i64,
+    to: i64,
+) -> Result<(), String> {
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|e| e.to_string())?;
+
+    let rollback = |message: String| {
+        conn.execute_batch("ROLLBACK;").ok();
+        message
+    };
+
+    let mut current = from;
+    for (version, sql) in steps.iter().filter(|(version, _)| *version > from) {
+        if *version != current + 1 {
+            return Err(rollback(format!(
+                "нет шага миграции с версии {current} на {}",
+                current + 1
+            )));
+        }
+        if let Err(error) = conn.execute_batch(sql) {
+            return Err(rollback(error.to_string()));
+        }
+        if let Err(error) = conn.pragma_update(None, "user_version", *version) {
+            return Err(rollback(error.to_string()));
+        }
+        current = *version;
+    }
+
+    if current != to {
+        return Err(rollback(format!(
+            "миграция остановилась на версии {current}, ожидалась {to}"
+        )));
+    }
+
+    conn.execute_batch("COMMIT;").map_err(|e| e.to_string())
+}
+
+pub fn init_connection(app: &AppHandle, lang: Lang) -> Result<Connection, String> {
+    let path = database_path(app, lang)?;
+    open_database(&path, lang)
+}
+
+/// Копия базы перед миграцией или обновлением. `VACUUM INTO` делает целостный
+/// снимок вместе с содержимым WAL и не мешает открытому соединению; обычное
+/// копирование файла без чекпоинта потеряло бы последние записи.
+pub fn backup_database(conn: &Connection, db_path: &Path, lang: Lang) -> Result<PathBuf, String> {
+    let dir = db_path.parent().unwrap_or_else(|| Path::new("."));
+    let stamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
+    let mut target = dir.join(format!("{BACKUP_PREFIX}{stamp}.db"));
+    let mut counter = 2;
+    while target.exists() {
+        target = dir.join(format!("{BACKUP_PREFIX}{stamp}-{counter}.db"));
+        counter += 1;
+    }
+
+    let target_text = target.to_string_lossy().into_owned();
+    conn.execute("VACUUM INTO ?1", [target_text.as_str()])
+        .map_err(|e| tr2(lang, Key::BackupCreate, target.display(), e))?;
+    prune_backups(dir);
+
+    Ok(target)
+}
+
+/// Оставляет последние `BACKUP_KEEP` копий: в имени дата в формате, который
+/// сортируется как время, поэтому обычная сортировка даёт порядок создания.
+fn prune_backups(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with(BACKUP_PREFIX) && name.ends_with(".db"))
+        .collect();
+    names.sort();
+
+    for stale in names.iter().rev().skip(BACKUP_KEEP) {
+        // Неудалённая старая копия не повод падать: она всего лишь занимает место.
+        let _ = fs::remove_file(dir.join(stale));
+    }
 }
 
 #[cfg(test)]
@@ -208,6 +385,29 @@ pub fn open_memory() -> Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Каталог в системном temp с уникальным именем: тесты идут параллельно.
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("med-db-{tag}-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn backup_files(dir: &Path) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(BACKUP_PREFIX))
+            })
+            .collect();
+        files.sort();
+        files
+    }
 
     #[test]
     fn schema_creates_tables_and_indexes() {
@@ -298,23 +498,21 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_wipes_outdated_database() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE persons (id INTEGER PRIMARY KEY, first_name TEXT);\n             INSERT INTO persons (first_name) VALUES ('Иван');\n             PRAGMA user_version = 0;",
-        )
-        .unwrap();
-
-        prepare_connection(&conn).unwrap();
-
-        let students: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='students'",
-                [],
-                |row| row.get(0),
+    fn legacy_schema_is_backed_up_before_recreate() {
+        let dir = temp_dir("legacy");
+        let path = dir.join(DB_FILE);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE persons (id INTEGER PRIMARY KEY, first_name TEXT);
+                 INSERT INTO persons (first_name) VALUES ('Иван');
+                 PRAGMA user_version = 1;",
             )
             .unwrap();
-        assert_eq!(students, 1);
+        }
+
+        let conn = open_database(&path, Lang::Ru).unwrap();
+
         let persons: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='persons'",
@@ -322,11 +520,203 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(persons, 0);
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
+        assert_eq!(persons, 0, "старая раскладка снесена");
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+
+        let backups = backup_files(&dir);
+        assert_eq!(backups.len(), 1, "перед пересозданием снята копия");
+        let old = Connection::open(&backups[0]).unwrap();
+        let name: String = old
+            .query_row("SELECT first_name FROM persons", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(name, "Иван", "данные старой базы лежат в копии");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn database_from_newer_version_is_left_untouched() {
+        let dir = temp_dir("future");
+        let path = dir.join(DB_FILE);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE future_only (id INTEGER PRIMARY KEY);
+                 PRAGMA user_version = 99;",
+            )
+            .unwrap();
+        }
+
+        let before = fs::read(&path).unwrap();
+
+        let error = open_database(&path, Lang::Ru).unwrap_err();
+
+        assert!(error.contains("Обновите приложение"), "{error}");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "файл более новой версии не меняется ни на байт"
+        );
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(
+            schema_version(&conn).unwrap(),
+            99,
+            "версия файла не изменилась"
+        );
+        let kept: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='future_only'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 1, "таблица новой версии не снесена");
+        assert!(
+            backup_files(&dir).is_empty(),
+            "файл не менялся — копия не нужна"
+        );
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reopening_current_database_keeps_rows() {
+        let dir = temp_dir("reopen");
+        let path = dir.join(DB_FILE);
+        {
+            let conn = open_database(&path, Lang::Ru).unwrap();
+            conn.execute(
+                "INSERT INTO students (full_name, full_name_norm) VALUES ('Иван', 'иван')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let conn = open_database(&path, Lang::Ru).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM students", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1, "штатный запуск не теряет записи");
+        assert!(
+            backup_files(&dir).is_empty(),
+            "без смены версии копия не нужна"
+        );
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn migrations_run_in_order_and_keep_rows() {
+        let conn = open_memory();
+        conn.execute(
+            "INSERT INTO students (full_name, full_name_norm) VALUES ('Иван', 'иван')",
+            [],
+        )
+        .unwrap();
+
+        let steps: &[(i64, &str)] = &[
+            (4, "ALTER TABLE students ADD COLUMN nick TEXT;"),
+            (5, "UPDATE students SET nick = 'vanya';"),
+        ];
+
+        run_migrations(&conn, steps, SCHEMA_VERSION, 5).unwrap();
+
+        let nick: String = conn
+            .query_row("SELECT nick FROM students", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(nick, "vanya");
+        assert_eq!(schema_version(&conn).unwrap(), 5);
+    }
+
+    #[test]
+    fn failed_migration_rolls_back_everything() {
+        let conn = open_memory();
+        let steps: &[(i64, &str)] = &[
+            (4, "ALTER TABLE students ADD COLUMN nick TEXT;"),
+            (5, "ALTER TABLE missing_table ADD COLUMN x TEXT;"),
+        ];
+
+        let error = run_migrations(&conn, steps, SCHEMA_VERSION, 5).unwrap_err();
+
+        assert!(error.contains("missing_table"), "{error}");
+        assert_eq!(
+            schema_version(&conn).unwrap(),
+            SCHEMA_VERSION,
+            "версия не сдвинулась"
+        );
+        let nick: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('students') WHERE name='nick'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(nick, 0, "успешный шаг тоже откатился");
+    }
+
+    #[test]
+    fn missing_migration_step_is_reported() {
+        let conn = open_memory();
+        let steps: &[(i64, &str)] = &[(5, "SELECT 1;")];
+
+        let error = run_migrations(&conn, steps, SCHEMA_VERSION, 5).unwrap_err();
+
+        assert!(error.contains("нет шага миграции"), "{error}");
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn every_old_version_has_a_migration_or_is_legacy() {
+        for version in 1..SCHEMA_VERSION {
+            let has_step = MIGRATIONS.iter().any(|(to, _)| *to == version + 1);
+            assert!(
+                has_step || LEGACY_VERSIONS.contains(&version),
+                "нет пути с версии {version}: добавьте шаг миграции"
+            );
+        }
+    }
+
+    #[test]
+    fn migration_steps_are_ordered_and_inside_the_range() {
+        let first_version = LEGACY_VERSIONS.iter().copied().max().unwrap_or(0) + 1;
+
+        for window in MIGRATIONS.windows(2) {
+            assert!(
+                window[0].0 < window[1].0,
+                "шаги миграции идут строго по возрастанию"
+            );
+        }
+        for (version, _) in MIGRATIONS {
+            assert!(
+                *version >= first_version && *version <= SCHEMA_VERSION,
+                "шаг на версию {version} вне диапазона {first_version}..={SCHEMA_VERSION}"
+            );
+        }
+    }
+
+    #[test]
+    fn backups_are_pruned_to_the_newest_five() {
+        let dir = temp_dir("prune");
+        for day in 1..=7 {
+            let name = format!("{BACKUP_PREFIX}2026-12-{day:02}_10-00-00.db");
+            fs::write(dir.join(name), b"old").unwrap();
+        }
+        fs::write(dir.join(DB_FILE), b"live").unwrap();
+
+        prune_backups(&dir);
+
+        let names: Vec<String> = backup_files(&dir)
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), BACKUP_KEEP);
+        assert_eq!(names[0], format!("{BACKUP_PREFIX}2026-12-03_10-00-00.db"));
+        assert_eq!(
+            names[BACKUP_KEEP - 1],
+            format!("{BACKUP_PREFIX}2026-12-07_10-00-00.db")
+        );
+
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -454,5 +844,29 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM students", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 2, "конфликт ключей не должен удалять записи");
+    }
+
+    #[test]
+    fn backup_contains_committed_rows() {
+        let dir = std::env::temp_dir().join(format!("med-backup-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DB_FILE);
+        let conn = Connection::open(&path).unwrap();
+        prepare_connection(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO students (full_name, full_name_norm) VALUES ('Иван', 'иван')",
+            [],
+        )
+        .unwrap();
+
+        let backup = backup_database(&conn, &path, Lang::Az).unwrap();
+
+        let copy = Connection::open(&backup).unwrap();
+        let count: i64 = copy
+            .query_row("SELECT COUNT(*) FROM students", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+
+        fs::remove_dir_all(&dir).ok();
     }
 }

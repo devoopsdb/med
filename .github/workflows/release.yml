@@ -1,0 +1,229 @@
+name: Release
+
+# Пуш в main = проверки, бамп версии, сборка под три ОС и релиз.
+# Версия считается от последнего тега, а не от файлов. Релиз создаётся
+# черновиком в prepare и публикуется отдельным job'ом только после того,
+# как все три сборки залили ассеты: иначе пользователи увидели бы
+# наполовину заполненный релиз.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия x.y.z. Пусто = следующий минор от последнего тега"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+# Запуски не должны обгонять друг друга: второй пуш ждёт первый.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm test
+      - run: npm run check
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  prepare:
+    name: Version
+    needs: checks
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      skip: ${{ steps.bump.outputs.skip }}
+      release_id: ${{ steps.draft.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check updater config
+        run: |
+          config=src-tauri/tauri.conf.json
+          if grep -q 'REPLACE_WITH_PUBLIC_KEY' "$config" \
+            || grep -q 'OWNER/REPO' "$config"; then
+            echo "::error::В tauri.conf.json остались заглушки"
+            exit 1
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Compute version
+        id: bump
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/next-version.sh
+      - name: Sync with main
+        if: steps.bump.outputs.skip != 'true'
+        run: |
+          git fetch origin main
+          git rebase origin/main
+      - name: Apply version
+        if: steps.bump.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: bash .github/scripts/set-version.sh "${VERSION}"
+      - name: Commit version bump
+        if: steps.bump.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json \
+            src-tauri/Cargo.toml src-tauri/Cargo.lock
+          if git diff --cached --quiet; then
+            echo "Версия в файлах уже ${VERSION} — коммит не нужен"
+          else
+            git commit -m "chore(release): v${VERSION} [skip ci]"
+            git push origin HEAD:main
+          fi
+      # Тег ставится здесь и указывает на коммит с бампом версии.
+      # Черновик скрыт от releases/latest, пока его не опубликует publish.
+      - name: Create draft release
+        id: draft
+        if: steps.bump.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          notes="$(mktemp)"
+          cat > "$notes" <<NOTES
+          Сборки Med ${VERSION}: Windows (\`.msi\`, \`.exe\`), macOS arm64
+          (\`.dmg\`), Linux (\`.deb\`, \`.AppImage\`).
+
+          Сборки не подписаны: Windows покажет SmartScreen
+          («Подробнее» → «Выполнить в любом случае»), macOS —
+          предупреждение Gatekeeper (правый клик по приложению →
+          «Открыть»).
+
+          Лицензия: PolyForm Strict 1.0.0 — бесплатно для личного и
+          некоммерческого использования, включая школы. Коммерческое
+          использование — по отдельной лицензии.
+          NOTES
+          gh release create "$tag" \
+            --draft \
+            --title "Med v${VERSION}" \
+            --notes-file "$notes" \
+            --target "$(git rev-parse HEAD)"
+          id="$(gh release view "$tag" --json databaseId --jq .databaseId)"
+          echo "id=${id}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.os }})
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    strategy:
+      fail-fast: false
+      # Сборки идут по одной: latest.json пишется через read-modify-write,
+      # и параллельные job'ы затёрли бы платформы друг друга.
+      max-parallel: 1
+      matrix:
+        include:
+          - os: windows-latest
+          - os: ubuntu-22.04
+          - os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Linux dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      # Каждый job проверяет свой SHA, поэтому версию ставим заново.
+      - name: Apply version
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: bash .github/scripts/set-version.sh "${VERSION}"
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: >-
+            ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          includeUpdaterJson: true
+          # Windows обновляется NSIS-установщиком, а не msiexec: так тише
+          # и не требует прав администратора у пользователя.
+          updaterJsonPreferNsis: true
+          retryAttempts: 3
+
+  publish:
+    name: Publish
+    needs: [prepare, build]
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify assets and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+          echo "$assets"
+
+          grep -qx 'latest.json' <<< "$assets" || {
+            echo "::error::в релизе нет latest.json"
+            exit 1
+          }
+          for pattern in '\.msi$|\.exe$' '\.AppImage$|\.deb$' '\.dmg$'; do
+            grep -Eq "$pattern" <<< "$assets" || {
+              echo "::error::нет ассета под шаблон ${pattern}"
+              exit 1
+            }
+          done
+
+          # Draft прячется от releases/latest, поэтому публикуем последним.
+          gh release edit "$tag" --draft=false

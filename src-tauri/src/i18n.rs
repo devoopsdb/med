@@ -213,6 +213,18 @@ messages! {
         "Verilənlər bazasını hazırlamaq alınmadı: {}",
         "Не удалось подготовить базу данных: {}",
         "Could not prepare the database: {}";
+    BackupCreate =>
+        "{} ehtiyat nüsxəsini yaratmaq alınmadı: {}",
+        "Не удалось создать резервную копию {}: {}",
+        "Could not create the backup {}: {}";
+    SchemaFromFuture =>
+        "Verilənlər bazası tətbiqin daha yeni versiyası tərəfindən yaradılıb. Tətbiqi yeniləyin.",
+        "База данных создана более новой версией приложения. Обновите приложение.",
+        "The database was created by a newer version. Please update the app.";
+    MigrationFailed =>
+        "Verilənlər bazasının sxemini yeniləmək alınmadı: {}",
+        "Не удалось обновить схему базы данных: {}",
+        "Could not upgrade the database schema: {}";
 
     // --- Настройки --------------------------------------------------------
     SettingsWriteFailed =>

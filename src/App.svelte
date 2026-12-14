@@ -6,6 +6,7 @@
   import DictionariesView from "./lib/views/DictionariesView.svelte";
   import LanguageSwitcher from "./lib/components/LanguageSwitcher.svelte";
   import AppVersion from "./lib/components/AppVersion.svelte";
+  import UpdaterBanner from "./lib/components/UpdaterBanner.svelte";
   import { exportToExcel, setLanguage, type ReportDateRange } from "./lib/api";
   import { toLocalDateIso } from "./lib/dates";
   import { t } from "./lib/i18n/index.svelte";
@@ -139,6 +140,8 @@
     </div>
   </main>
 </div>
+
+<UpdaterBanner onToast={showToast} />
 
 {#if toastMessage}
   <div class="toast" class:error={toastKind === "error"} role="status">

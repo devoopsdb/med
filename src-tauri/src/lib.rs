@@ -13,17 +13,32 @@ use db::AppState;
 use i18n::Lang;
 use std::sync::{Mutex, RwLock};
 use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             // Язык читается до открытия базы: он нужен и для ошибок старта.
             let language = settings::snapshot(app.handle()).language;
             let lang = Lang::from_code(&language).unwrap_or_default();
-            let connection =
-                db::init_connection(app.handle()).map_err(Box::<dyn std::error::Error>::from)?;
+            // Без базы приложение бессмысленно, а тихий выход выглядит как
+            // поломка: показываем причину и только потом завершаемся. Файл
+            // базы при этом не меняется — данные важнее запуска.
+            let connection = match db::init_connection(app.handle(), lang) {
+                Ok(connection) => connection,
+                Err(message) => {
+                    app.dialog()
+                        .message(&message)
+                        .title("Med")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                    return Err(Box::<dyn std::error::Error>::from(message));
+                }
+            };
             app.manage(AppState {
                 db: Mutex::new(connection),
                 lang: RwLock::new(lang),
@@ -49,6 +64,7 @@ pub fn run() {
             commands::delete_medication,
             commands::get_report_data,
             commands::export_to_excel,
+            commands::backup_database,
             commands::get_settings,
             commands::set_language
         ])

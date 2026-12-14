@@ -19,6 +19,16 @@ export const en: Record<MessageKey, string> = {
   "toast.close": "Close notification",
   "settings.saveFailed": "Could not save the language choice",
 
+  // Application update
+  "update.title": "Application update",
+  "update.downloading": "Downloading v{version}…",
+  "update.ready": "Version {version} is ready to install",
+  "update.install": "Restart and update",
+  "update.installing": "Installing v{version}…",
+  "update.later": "Later",
+  "update.failed": "Could not update: {error}",
+  "update.backupReady": "Database backup: {path}",
+
   "common.save": "Save",
   "common.saving": "Saving…",
   "common.cancel": "Cancel",

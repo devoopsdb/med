@@ -19,6 +19,16 @@ export const ru: Record<MessageKey, string> = {
   "toast.close": "Закрыть уведомление",
   "settings.saveFailed": "Не удалось сохранить выбор языка",
 
+  // Обновление приложения
+  "update.title": "Обновление приложения",
+  "update.downloading": "Скачиваем v{version}…",
+  "update.ready": "Версия {version} готова к установке",
+  "update.install": "Перезапустить и обновить",
+  "update.installing": "Устанавливаем v{version}…",
+  "update.later": "Позже",
+  "update.failed": "Не удалось обновить: {error}",
+  "update.backupReady": "Резервная копия базы: {path}",
+
   "common.save": "Сохранить",
   "common.saving": "Сохранение…",
   "common.cancel": "Отмена",

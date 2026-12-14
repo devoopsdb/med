@@ -280,8 +280,6 @@ mod tests {
         assert_eq!(journal_total_formula(3), "=SUM(E2:E4)");
     }
 
-
-
     #[test]
     fn journal_sheet_includes_visit_fields() {
         let mut conn = open_memory();

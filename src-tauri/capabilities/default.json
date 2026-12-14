@@ -3,5 +3,10 @@
   "identifier": "default",
   "description": "Основные разрешения окна Med",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-save"]
+  "permissions": [
+    "core:default",
+    "dialog:allow-save",
+    "updater:default",
+    "process:default"
+  ]
 }

@@ -25,6 +25,16 @@ export const az = {
   "toast.close": "Bildirişi bağla",
   "settings.saveFailed": "Dil seçimini yadda saxlamaq alınmadı",
 
+  // Tətbiqin yenilənməsi
+  "update.title": "Tətbiqin yenilənməsi",
+  "update.downloading": "v{version} yüklənir…",
+  "update.ready": "v{version} quraşdırmağa hazırdır",
+  "update.install": "Yenidən başladıb yenilə",
+  "update.installing": "v{version} quraşdırılır…",
+  "update.later": "Sonra",
+  "update.failed": "Yeniləmək alınmadı: {error}",
+  "update.backupReady": "Verilənlər bazasının ehtiyat nüsxəsi: {path}",
+
   // Общие действия
   "common.save": "Yadda saxla",
   "common.saving": "Yadda saxlanılır…",

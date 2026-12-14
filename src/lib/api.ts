@@ -229,3 +229,6 @@ export const getSettings = () => invoke<SettingsSnapshot>("get_settings");
 
 export const setLanguage = (language: string) =>
   invoke<SettingsSnapshot>("set_language", { language });
+
+/** Копия базы перед установкой обновления; возвращает путь к файлу копии. */
+export const backupDatabase = () => invoke<string>("backup_database");

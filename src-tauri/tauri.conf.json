@@ -24,9 +24,21 @@
       "csp": null
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk2MEUzMTU2Qzk4ODU3QzUKUldURlY0akpWakVPbG8vbjVveWkyVXMyMEdsc0dnYkw4Umo5SHhuUUFPSU9LMjh0cGVDZkF1clUK",
+      "endpoints": [
+        "https://github.com/devoopsdb/med/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

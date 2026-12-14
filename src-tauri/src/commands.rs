@@ -1,4 +1,4 @@
-use crate::db::AppState;
+use crate::db::{self, AppState};
 use crate::i18n::{tr, Key, Lang};
 use crate::models::*;
 use crate::settings::{self, SettingsSnapshot};
@@ -236,4 +236,18 @@ pub fn export_to_excel(
     with_db(&state, |conn, lang| {
         export::export_to_excel_core(conn, lang, &range, &file_path)
     })
+}
+
+/// Резервная копия базы перед установкой обновления. Возвращает путь к копии:
+/// интерфейс показывает его, чтобы файл можно было найти руками.
+#[tauri::command]
+pub fn backup_database(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let lang = current_lang(&state);
+    let db_path = db::database_path(&app, lang)?;
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| tr(lang, Key::DbLock).to_string())?;
+    let path = db::backup_database(&conn, &db_path, lang)?;
+    Ok(path.display().to_string())
 }
