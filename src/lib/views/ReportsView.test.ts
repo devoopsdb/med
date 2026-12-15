@@ -109,7 +109,7 @@ describe("ReportsView", () => {
     const canvases = document.querySelectorAll("canvas");
     expect(canvases.length).toBe(6);
 
-    expect(screen.getByText("Отправлены домой")).toBeTruthy();
+    expect(screen.getAllByText("Отправлены домой")).toHaveLength(2);
     expect(screen.getByText("С температурой ≥ 37.0")).toBeTruthy();
     expect(screen.getByText("24% от визитов")).toBeTruthy();
     expect(screen.queryByText("Структура выдачи")).toBeNull();
@@ -187,7 +187,7 @@ describe("ReportsView", () => {
       expect((reasons?.data as { labels: string[] }).labels).toEqual(["Промывание", "Перевязка"]);
     });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Домой" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Отправлены домой" }));
     await waitFor(() => {
       const dynamics = chartByLabel("Динамика выдачи");
       expect((dynamics?.data as { datasets: Array<{ data: number[] }> }).datasets[0].data).toEqual([2, 2]);
