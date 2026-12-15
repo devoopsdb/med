@@ -11,17 +11,16 @@
   import { formatDisplayDate, parseDisplayDate, toLocalDateIso } from "../dates";
   import DatePicker from "../components/DatePicker.svelte";
   import ReportDetailsModal from "../components/ReportDetailsModal.svelte";
-  import { formatNumber, t } from "../i18n/index.svelte";
+  import { formatNumber, getLocale, t } from "../i18n/index.svelte";
 
   Chart.register(...registerables);
 
   interface Props {
     visible: boolean;
-    onToast: (message: string, kind: "success" | "error") => void;
     onExportRange: (range: ReportDateRange | null) => void;
   }
 
-  let { visible, onToast, onExportRange }: Props = $props();
+  let { visible, onExportRange }: Props = $props();
 
   type RangeKind = "all_time" | "today" | "last_7_days" | "last_30_days" | "custom";
   type PersonEntity = "students" | "grades";
@@ -57,6 +56,21 @@
   const inkTicks = "#515154";
   const gridColor = "#ececee";
 
+  /** Нормативные прозрачности корзин температуры: меняются только вместе со спекой. */
+  const TEMPERATURE_ALPHA: Record<string, number> = {
+    none: 0.25,
+    low: 0.25,
+    normal: 0.25,
+    subfebrile: 0.55,
+    fever: 1,
+    high: 1,
+  };
+
+  /** Неизвестный ключ корзины показывается полной непрозрачностью, а не исчезает. */
+  function temperatureColor(key: string): string {
+    return `rgba(0, 102, 204, ${TEMPERATURE_ALPHA[key] ?? 1})`;
+  }
+
   function daysAgo(days: number): string {
     const date = new Date();
     date.setDate(date.getDate() - days);
@@ -74,6 +88,8 @@
   let rangeError = $state("");
   let report = $state<ReportPayload | null>(null);
   let loading = $state(false);
+  /** Обновить не удалось: то, что на экране, может быть от прошлого периода. */
+  let loadError = $state(false);
   let personEntity = $state<PersonEntity>("students");
   let personMetric = $state<PersonMetric>("quantity");
   let reason = $state<ReasonMode>("diagnoses");
@@ -90,6 +106,9 @@
   let activityCanvas = $state<HTMLCanvasElement | null>(null);
 
   const isEmpty = $derived((report?.kpi.visit_count ?? 0) === 0);
+
+  /** Первая загрузка провалилась: показывать нечего, и «нет записей» было бы неправдой. */
+  const noDataAtAll = $derived(loadError && report === null);
 
   const sentHomeShare = $derived.by(() => {
     const kpi = report?.kpi;
@@ -160,6 +179,116 @@
         }));
   });
 
+  /**
+   * Приоритет сообщений: провал загрузки > пустой период > пустой срез.
+   * Пустота среза достижима только для лекарств, первой помощи и температуры:
+   * обращаемость и диагнозы при любом визите непусты, поэтому своих флагов не имеют.
+   */
+  function emptyMessage(sliceMessage: string): string {
+    if (noDataAtAll) {
+      return t("reports.staleNone");
+    }
+    if (isEmpty) {
+      return t("reports.emptyNote");
+    }
+    return sliceMessage;
+  }
+
+  const medsEmpty = $derived(emptyMessage(medicationRows.length === 0 ? t("reports.emptyMedications") : ""));
+  const personsEmpty = $derived(emptyMessage(""));
+  const reasonsEmpty = $derived(
+    emptyMessage(reason === "first_aid" && reasonRows.length === 0 ? t("reports.emptyFirstAid") : ""),
+  );
+
+  const temperatureMeasured = $derived(
+    temperatureRows.reduce((sum, row) => (row.key === "none" ? sum : sum + row.visit_count), 0),
+  );
+  const temperatureNone = $derived(temperatureRows.find((row) => row.key === "none")?.visit_count ?? 0);
+  const temperatureEmpty = $derived(
+    emptyMessage(temperatureMeasured === 0 ? t("reports.emptyTemperature", { count: temperatureNone }) : ""),
+  );
+
+  const dynamicsValues = $derived(
+    (report?.dynamics ?? []).map((point) =>
+      dynamicsMetric === "quantity"
+        ? point.total_quantity
+        : dynamicsMetric === "visits"
+          ? point.visit_count
+          : point.sent_home_count,
+    ),
+  );
+  const dynamicsEmpty = $derived(
+    emptyMessage(
+      dynamicsValues.length === 0 || dynamicsValues.every((value) => value === 0) ? t("reports.emptyMetric") : "",
+    ),
+  );
+
+  const activityRows = $derived(
+    activityMode === "weekday"
+      ? (report?.weekday_activity ?? []).map((point) => ({ label: point.day_label, value: point.total_quantity }))
+      : (report?.hour_activity ?? []).map((point) => ({ label: point.hour_label, value: point.total_quantity })),
+  );
+  const activityEmpty = $derived(
+    emptyMessage(
+      activityRows.length === 0 || activityRows.every((row) => row.value === 0) ? t("reports.emptyMetric") : "",
+    ),
+  );
+
+  /** Доступное имя: тема остаётся префиксом, числа дописываются сводкой. */
+  function chartLabel(theme: string, rows: Array<{ name: string; value: number }>): string {
+    if (rows.length === 0) {
+      return theme;
+    }
+    let leader = rows[0];
+    for (const row of rows) {
+      if (row.value > leader.value) {
+        leader = row;
+      }
+    }
+    return `${theme}. ${t("reports.chartSummary", {
+      count: rows.length,
+      name: leader.name,
+      value: formatNumber(leader.value),
+    })}`;
+  }
+
+  const medsLabel = $derived(
+    chartLabel(
+      t("reports.chartMedsAria"),
+      medicationRows.map((row) => ({ name: row.name, value: row.total_quantity })),
+    ),
+  );
+  const personsLabel = $derived(
+    chartLabel(
+      t("reports.chartPersonsAria"),
+      personRows.map((row) => ({ name: row.name, value: personMetric === "quantity" ? row.quantity : row.visits })),
+    ),
+  );
+  const reasonsLabel = $derived(
+    chartLabel(
+      t("reports.chartReasonsAria"),
+      reasonRows.map((row) => ({ name: row.name, value: row.visits })),
+    ),
+  );
+  const temperatureLabel = $derived(
+    chartLabel(
+      t("reports.chartTemperatureAria"),
+      temperatureRows.map((row) => ({ name: row.label, value: row.visit_count })),
+    ),
+  );
+  const dynamicsLabel = $derived(
+    chartLabel(
+      t("reports.chartDynamicsAria"),
+      (report?.dynamics ?? []).map((point, index) => ({ name: point.label, value: dynamicsValues[index] ?? 0 })),
+    ),
+  );
+  const activityLabel = $derived(
+    chartLabel(
+      t("reports.chartActivityAria"),
+      activityRows.map((row) => ({ name: row.label, value: row.value })),
+    ),
+  );
+
   const detailsData = $derived.by<DetailsData | null>(() => {
     if (!details) {
       return null;
@@ -223,6 +352,10 @@
     if (!visible) {
       return;
     }
+    // Подписи срезов — корзины температуры, отсутствующий диагноз, дни —
+    // приходят с бэкенда готовыми строками: без перезапроса после смены
+    // языка они остаются на прежнем.
+    getLocale();
     untrack(() => void reload());
   });
 
@@ -250,7 +383,6 @@
 
   async function reload() {
     const range = resolveRange();
-    onExportRange(range);
     if (!range) {
       return;
     }
@@ -258,8 +390,12 @@
     loading = true;
     try {
       report = await getReportData(range);
-    } catch (error) {
-      onToast(String(error), "error");
+      loadError = false;
+      // Выгрузка следует за экраном: диапазон объявляется только после успеха.
+      onExportRange(range);
+    } catch {
+      // Об ошибке сообщает баннер: тост исчезал раньше, чем его успевали прочесть.
+      loadError = true;
     } finally {
       loading = false;
     }
@@ -407,7 +543,7 @@
         datasets: [
           {
             data: rows.map((row) => row.visit_count),
-            backgroundColor: accent,
+            backgroundColor: rows.map((row) => temperatureColor(row.key)),
             borderRadius: 4,
             barThickness: 26,
           },
@@ -420,8 +556,8 @@
 
   $effect(() => {
     const canvas = dynamicsCanvas;
-    const metric = dynamicsMetric;
     const points = report?.dynamics ?? [];
+    const values = dynamicsValues;
     if (!visible || !canvas || points.length === 0) {
       return;
     }
@@ -431,13 +567,7 @@
         labels: points.map((point) => point.label),
         datasets: [
           {
-            data: points.map((point) =>
-              metric === "quantity"
-                ? point.total_quantity
-                : metric === "visits"
-                  ? point.visit_count
-                  : point.sent_home_count,
-            ),
+            data: values,
             borderColor: accent,
             backgroundColor: "rgba(0, 102, 204, 0.08)",
             borderWidth: 2,
@@ -455,21 +585,8 @@
   $effect(() => {
     const canvas = activityCanvas;
     const mode = activityMode;
-    const payload = report;
-    if (!visible || !payload || !canvas) {
-      return;
-    }
-    const rows =
-      mode === "weekday"
-        ? payload.weekday_activity.map((point) => ({
-            label: point.day_label,
-            value: point.total_quantity,
-          }))
-        : payload.hour_activity.map((point) => ({
-            label: point.hour_label,
-            value: point.total_quantity,
-          }));
-    if (rows.every((row) => row.value === 0)) {
+    const rows = activityRows;
+    if (!visible || !canvas || activityEmpty !== "") {
       return;
     }
     const chart = new Chart(canvas, {
@@ -541,6 +658,15 @@
     {/if}
   </section>
 
+  {#if loadError}
+    <div class="stale-banner" role="status">
+      <span>{noDataAtAll ? t("reports.staleNone") : t("reports.staleData")}</span>
+      <button type="button" class="btn btn-sm btn-secondary" onclick={() => void reload()}>
+        {t("reports.retry")}
+      </button>
+    </div>
+  {/if}
+
   <section class="section-dark kpi-section" aria-labelledby="kpi-title">
     <div class="kpi-head">
       <h2 id="kpi-title">{t("reports.kpiTitle")}</h2>
@@ -595,11 +721,11 @@
           {/if}
         </div>
       </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
+      {#if medsEmpty}
+        <p class="empty-note">{medsEmpty}</p>
       {:else}
         <div class="canvas-wrap">
-          <canvas bind:this={medsCanvas} aria-label={t("reports.chartMedsAria")}></canvas>
+          <canvas bind:this={medsCanvas} aria-label={medsLabel}></canvas>
         </div>
       {/if}
     </section>
@@ -660,11 +786,11 @@
           {/if}
         </div>
       </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
+      {#if personsEmpty}
+        <p class="empty-note">{personsEmpty}</p>
       {:else}
         <div class="canvas-wrap">
-          <canvas bind:this={personsCanvas} aria-label={t("reports.chartPersonsAria")}></canvas>
+          <canvas bind:this={personsCanvas} aria-label={personsLabel}></canvas>
         </div>
       {/if}
     </section>
@@ -705,11 +831,11 @@
           {/if}
         </div>
       </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
+      {#if reasonsEmpty}
+        <p class="empty-note">{reasonsEmpty}</p>
       {:else}
         <div class="canvas-wrap">
-          <canvas bind:this={reasonsCanvas} aria-label={t("reports.chartReasonsAria")}></canvas>
+          <canvas bind:this={reasonsCanvas} aria-label={reasonsLabel}></canvas>
         </div>
       {/if}
     </section>
@@ -719,11 +845,11 @@
         <h3 id="temperature-title">{t("reports.temperature")}</h3>
         <span class="chart-note">{t("reports.chartNoteBuckets")}</span>
       </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
+      {#if temperatureEmpty}
+        <p class="empty-note">{temperatureEmpty}</p>
       {:else}
         <div class="canvas-wrap">
-          <canvas bind:this={temperatureCanvas} aria-label={t("reports.chartTemperatureAria")}></canvas>
+          <canvas bind:this={temperatureCanvas} aria-label={temperatureLabel}></canvas>
         </div>
       {/if}
     </section>
@@ -766,11 +892,11 @@
           </span>
         </div>
       </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
+      {#if dynamicsEmpty}
+        <p class="empty-note">{dynamicsEmpty}</p>
       {:else}
         <div class="canvas-wrap">
-          <canvas bind:this={dynamicsCanvas} aria-label={t("reports.chartDynamicsAria")}></canvas>
+          <canvas bind:this={dynamicsCanvas} aria-label={dynamicsLabel}></canvas>
         </div>
       {/if}
     </section>
@@ -801,11 +927,11 @@
           </div>
         </div>
       </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
+      {#if activityEmpty}
+        <p class="empty-note">{activityEmpty}</p>
       {:else}
         <div class="canvas-wrap">
-          <canvas bind:this={activityCanvas} aria-label={t("reports.chartActivityAria")}></canvas>
+          <canvas bind:this={activityCanvas} aria-label={activityLabel}></canvas>
         </div>
       {/if}
     </section>
@@ -906,6 +1032,20 @@
   .kpi-loading {
     color: var(--text-muted-dark);
     font-size: 14px;
+  }
+
+  .stale-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 12px 18px;
+    font-size: 14px;
+    color: var(--ink);
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
   }
 
   .kpi-grid {

@@ -131,7 +131,6 @@
     <div class="tab-panel" hidden={activeTab !== "reports"}>
       <ReportsView
         visible={activeTab === "reports"}
-        onToast={showToast}
         onExportRange={(range) => (reportRange = range)}
       />
     </div>

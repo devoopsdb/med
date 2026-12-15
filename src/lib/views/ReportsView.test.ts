@@ -24,6 +24,7 @@ vi.mock("chart.js", () => {
 vi.mock("../api", () => ({ getReportData }));
 
 import ReportsView from "./ReportsView.svelte";
+import { setLocale } from "../i18n/index.svelte";
 import type { ReportPayload } from "../api";
 
 function payload(overrides: Partial<ReportPayload> = {}): ReportPayload {
@@ -86,12 +87,19 @@ function chartByLabel(fragment: string) {
   return charts.filter((chart) => chart.label.includes(fragment)).at(-1);
 }
 
+/** Имя именно canvas: секция карточки тоже имеет доступное имя по aria-labelledby. */
+function canvasLabel(pattern: RegExp): string {
+  const canvas = [...document.querySelectorAll("canvas")].find((node) =>
+    pattern.test(node.getAttribute("aria-label") ?? ""),
+  );
+  return canvas?.getAttribute("aria-label") ?? "";
+}
+
 async function renderReports() {
-  const onToast = vi.fn();
   const onExportRange = vi.fn();
-  render(ReportsView, { props: { visible: true, onToast, onExportRange } });
+  render(ReportsView, { props: { visible: true, onExportRange } });
   await waitFor(() => expect(charts.length).toBeGreaterThanOrEqual(6));
-  return { onToast, onExportRange };
+  return { onExportRange };
 }
 
 beforeEach(() => {
@@ -145,9 +153,8 @@ describe("ReportsView", () => {
       }),
     );
 
-    render(ReportsView, {
-      props: { visible: true, onToast: vi.fn(), onExportRange: vi.fn() },
-    });
+    const onExportRange = vi.fn();
+    render(ReportsView, { props: { visible: true, onExportRange } });
 
     await waitFor(() =>
       expect(screen.getAllByText("Нет данных за выбранный период")).toHaveLength(6),
@@ -219,5 +226,151 @@ describe("ReportsView", () => {
       },
       { timeout: 2000 },
     );
+  });
+
+  it("показывает сообщения вместо осей для пустых срезов", async () => {
+    getReportData.mockResolvedValue(
+      payload({
+        medications: [],
+        first_aid: [],
+        temperature: [
+          { key: "none", label: "Не измерялась", visit_count: 17 },
+          { key: "low", label: "Менее 36.0", visit_count: 0 },
+          { key: "normal", label: "36.0–36.9", visit_count: 0 },
+          { key: "subfebrile", label: "37.0–37.9", visit_count: 0 },
+          { key: "fever", label: "38.0–38.9", visit_count: 0 },
+          { key: "high", label: "39.0 и выше", visit_count: 0 },
+        ],
+      }),
+    );
+
+    render(ReportsView, { props: { visible: true, onExportRange: vi.fn() } });
+
+    await waitFor(() => expect(screen.getByText("Лекарства за период не выдавали")).toBeTruthy());
+    expect(screen.getByText(/Температуру за период не измеряли/)).toBeTruthy();
+    expect(screen.getByText(/Визитов без измерения: 17/)).toBeTruthy();
+    expect(document.querySelectorAll("canvas")).toHaveLength(4);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Первая помощь" }));
+    await waitFor(() =>
+      expect(screen.getByText("Первую помощь за период не указывали")).toBeTruthy(),
+    );
+  });
+
+  it("сообщает об отсутствии значений, когда вся серия нулевая", async () => {
+    getReportData.mockResolvedValue(
+      payload({
+        medications: [],
+        dynamics: [
+          { label: "10.12.2026", key: "2026-12-10", total_quantity: 0, visit_count: 9, sent_home_count: 0 },
+          { label: "11.12.2026", key: "2026-12-11", total_quantity: 0, visit_count: 8, sent_home_count: 0 },
+        ],
+        weekday_activity: [{ day_label: "Пн", total_quantity: 0, visit_count: 9 }],
+        hour_activity: [{ hour_label: "09", total_quantity: 0, visit_count: 9 }],
+      }),
+    );
+
+    render(ReportsView, { props: { visible: true, onExportRange: vi.fn() } });
+
+    await waitFor(() =>
+      expect(screen.getAllByText("За период нет значений по этой метрике")).toHaveLength(2),
+    );
+  });
+
+  it("помечает данные как неустаревшие только после успешной загрузки", async () => {
+    const onExportRange = vi.fn();
+    getReportData.mockRejectedValueOnce(new Error("boom"));
+
+    render(ReportsView, { props: { visible: true, onExportRange } });
+
+    await waitFor(() => expect(screen.getByRole("status")).toBeTruthy());
+    expect(screen.getAllByText("Данные не загружены").length).toBeGreaterThan(1);
+    expect(screen.queryByText("Нет данных за выбранный период")).toBeNull();
+    expect(onExportRange).not.toHaveBeenCalled();
+  });
+
+  it("сохраняет прежние показатели при ошибке и снимает баннер после повтора", async () => {
+    const { onExportRange } = await renderReports();
+    const callsBefore = onExportRange.mock.calls.length;
+
+    getReportData.mockRejectedValueOnce(new Error("boom"));
+    await fireEvent.click(screen.getByRole("button", { name: "Сегодня" }));
+
+    await waitFor(() => expect(screen.getByRole("status")).toBeTruthy());
+    expect(screen.getByText("120")).toBeTruthy();
+    expect(onExportRange.mock.calls.length).toBe(callsBefore);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(onExportRange.mock.calls.at(-1)?.[0]).toEqual({ kind: "today" });
+  });
+
+  it("красит корзины температуры по тяжести", async () => {
+    await renderReports();
+
+    const colors = (chartByLabel("температуры")?.data as {
+      datasets: Array<{ backgroundColor: string[] }>;
+    }).datasets[0].backgroundColor;
+
+    expect(colors).toEqual([
+      "rgba(0, 102, 204, 0.25)",
+      "rgba(0, 102, 204, 0.25)",
+      "rgba(0, 102, 204, 0.25)",
+      "rgba(0, 102, 204, 0.55)",
+      "rgba(0, 102, 204, 1)",
+      "rgba(0, 102, 204, 1)",
+    ]);
+  });
+
+  it("не прячет столбец с неизвестным ключом корзины", async () => {
+    getReportData.mockResolvedValue(
+      payload({ temperature: [{ key: "unknown", label: "?", visit_count: 3 }] }),
+    );
+
+    render(ReportsView, { props: { visible: true, onExportRange: vi.fn() } });
+
+    await waitFor(() => expect(chartByLabel("температуры")).toBeTruthy());
+    expect(
+      (chartByLabel("температуры")?.data as { datasets: Array<{ backgroundColor: string[] }> }).datasets[0]
+        .backgroundColor,
+    ).toEqual(["rgba(0, 102, 204, 1)"]);
+  });
+
+  it("дописывает к теме диаграммы число позиций и лидера", async () => {
+    await renderReports();
+
+    const label = canvasLabel(/^Расход препаратов/);
+
+    expect(label).toContain("Позиций: 17");
+    expect(label).toContain("Лекарство 01");
+    expect(label).toContain("20");
+  });
+
+  it("не склоняет число позиций для среза из одной позиции", async () => {
+    getReportData.mockResolvedValue(
+      payload({ medications: [{ medication_id: 1, name: "Одно", total_quantity: 5, visit_count: 1 }] }),
+    );
+
+    render(ReportsView, { props: { visible: true, onExportRange: vi.fn() } });
+
+    await waitFor(() => expect(canvasLabel(/^Расход препаратов/)).toBeTruthy());
+    const label = canvasLabel(/^Расход препаратов/);
+
+    expect(label).toContain("Позиций: 1");
+    expect(label).not.toContain("1 позиций");
+  });
+
+  it("перезапрашивает отчёт при смене языка", async () => {
+    // Базовый язык набора — ru (src/test-setup.ts), поэтому меняем на az и обратно.
+    await renderReports();
+    const callsBefore = getReportData.mock.calls.length;
+
+    setLocale("az");
+    await waitFor(() => expect(getReportData.mock.calls.length).toBeGreaterThan(callsBefore));
+
+    const afterAz = getReportData.mock.calls.length;
+    setLocale("ru");
+    await waitFor(() => expect(getReportData.mock.calls.length).toBeGreaterThan(afterAz));
   });
 });
