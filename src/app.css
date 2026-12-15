@@ -267,6 +267,15 @@ button:disabled {
   max-width: 640px;
 }
 
+/* Подвал карточки справочника: кнопка «Показать все» под таблицей. */
+.card-foot {
+  display: flex;
+  justify-content: center;
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
 /* Text and cell helpers */
 .muted {
   color: var(--ink-secondary);

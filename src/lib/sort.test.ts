@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { azCompare, gradeCompare } from "./sort";
+import { azCompare, foldKey, gradeCompare } from "./sort";
 
 function sorted(values: string[], compare: (a: string, b: string) => number): string[] {
   return [...values].sort(compare);
@@ -36,6 +36,30 @@ describe("azCompare", () => {
     // Кириллица не входит в алфавит: ранг 2, выше ранга 1 у `z`.
     expect(sorted(["Иванов", "Zaur"], azCompare)).toEqual(["Zaur", "Иванов"]);
     expect(sorted(["Пётр", "Иван"], azCompare)).toEqual(["Иван", "Пётр"]);
+  });
+});
+
+describe("foldKey", () => {
+  it("складывает İ, I, ı и i в одну букву", () => {
+    // `"İnci".toLowerCase()` даёт `i` + U+0307, поэтому наивное сравнение строк
+    // не находит запись. `normalize_key` складывает все четыре графемы.
+    expect(foldKey("İnci Quliyeva")).toContain(foldKey("inci"));
+    expect(foldKey("İnci Quliyeva")).toContain(foldKey("İNCİ"));
+    expect(foldKey("ILQAR")).toBe(foldKey("İlqar"));
+  });
+
+  it("не зависит от регистра кириллицы", () => {
+    expect(foldKey("Анальгин")).toBe(foldKey("анальгин"));
+    expect(foldKey("ОРВИ")).toContain("орв");
+  });
+
+  it("схлопывает пробелы по краям и внутри", () => {
+    expect(foldKey("  İnci   Quliyeva  ")).toBe(foldKey("inci quliyeva"));
+  });
+
+  it("не заменяет azSortKey: `ı` и `i` совпадают в поиске, но различаются при сортировке", () => {
+    expect(foldKey("ılqar")).toBe(foldKey("ilqar"));
+    expect(azCompare("ılqar", "ilqar")).not.toBe(0);
   });
 });
 

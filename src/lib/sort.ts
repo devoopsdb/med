@@ -47,6 +47,23 @@ function normalizeDisplay(value: string): string {
 }
 
 /**
+ * Складывание регистра для поиска по справочнику: повторяет `normalize_key` в
+ * `src-tauri/src/text.rs`. Четыре i-графемы (`İ`, `I`, `ı`, `i`) дают `i`,
+ * остальное — `toLowerCase`. Без этого `"İnci".toLowerCase()` даёт `i` плюс
+ * U+0307, и ввод «inci» не находит запись.
+ *
+ * Это не `azSortKey`: там `ı` и `i` обязаны остаться разными позициями (12 и 13),
+ * иначе поедет алфавитный порядок.
+ */
+export function foldKey(value: string): string {
+  let key = "";
+  for (const ch of normalizeDisplay(value)) {
+    key += ch === "İ" || ch === "I" || ch === "ı" || ch === "i" ? "i" : ch.toLowerCase();
+  }
+  return key;
+}
+
+/**
  * Ключ сортировки: цифры — ранг 0, буквы алфавита — ранг 1 по позиции,
  * остальное — ранг 2 по коду символа в нижнем регистре.
  */
