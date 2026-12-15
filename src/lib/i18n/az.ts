@@ -107,7 +107,7 @@ export const az = {
   "form.updated": "Dəyişikliklər yadda saxlanıldı",
   "form.errName": "Ad, soyad göstərin",
   "form.errGrade": "Sinif göstərin",
-  "form.errMedications": "Ən azı bir dərman əlavə edin",
+  "form.errMedications": "Dərmanın miqdarını göstərin",
   "form.errTemperatureNumber": "Temperatur ədəd olmalıdır",
   "form.errTemperatureRange": "Temperatur {min}–{max} °C aralığında olmalıdır",
   "form.dateAria": "Verilmə tarixi",

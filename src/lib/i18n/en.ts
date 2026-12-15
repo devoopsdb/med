@@ -97,7 +97,7 @@ export const en: Record<MessageKey, string> = {
   "form.updated": "Changes saved",
   "form.errName": "Enter the full name",
   "form.errGrade": "Enter the grade",
-  "form.errMedications": "Add at least one medication",
+  "form.errMedications": "Enter the medication quantity",
   "form.errTemperatureNumber": "The temperature must be a number",
   "form.errTemperatureRange": "The temperature must be between {min} and {max} °C",
   "form.dateAria": "Date of dispensing",

@@ -162,8 +162,15 @@
     if (!fullName.trim()) next.full = t("form.errName");
     if (!grade.trim()) next.grade = t("form.errGrade");
 
+    // Визит без лекарств допустим: помощь оказана, препарат не понадобился.
+    // Проверка ниже ловит другой случай — набранное, но не разобранное название
+    // (например, стёртое количество): иначе строка потерялась бы молча.
     const lines = medicationsForSave();
-    if (lines.length === 0) {
+    const draftDisplay = draftName.trim().replace(/\s+/g, " ");
+    if (
+      draftDisplay &&
+      !lines.some((line) => normalize(line.medication_name) === normalize(draftDisplay))
+    ) {
       next.medications = t("form.errMedications");
     }
 
