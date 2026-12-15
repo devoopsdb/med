@@ -27,8 +27,8 @@ src-tauri/*.xlsx
 *.db*
 *.sqlite*
 
-# --- Инструменты / агенты ---
-.pi/tasks/
+# --- Инструменты  ---
+scripts/
 .vscode/
 .idea/
 
