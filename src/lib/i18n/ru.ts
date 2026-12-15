@@ -35,6 +35,7 @@ export const ru: Record<MessageKey, string> = {
   "common.delete": "Удалить",
   "common.deleting": "Удаление…",
   "common.rename": "Переименовать",
+  "common.edit": "Редактировать",
   "common.close": "Закрыть",
   "common.loading": "Загрузка…",
   "common.actions": "Действия",

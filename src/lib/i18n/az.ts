@@ -42,6 +42,7 @@ export const az = {
   "common.delete": "Sil",
   "common.deleting": "Silinir…",
   "common.rename": "Adını dəyiş",
+  "common.edit": "Redaktə et",
   "common.close": "Bağla",
   "common.loading": "Yüklənir…",
   "common.actions": "Əməliyyatlar",

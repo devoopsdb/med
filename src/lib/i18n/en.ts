@@ -35,6 +35,7 @@ export const en: Record<MessageKey, string> = {
   "common.delete": "Delete",
   "common.deleting": "Deleting…",
   "common.rename": "Rename",
+  "common.edit": "Edit",
   "common.close": "Close",
   "common.loading": "Loading…",
   "common.actions": "Actions",

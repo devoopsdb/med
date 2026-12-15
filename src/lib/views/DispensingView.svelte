@@ -198,7 +198,7 @@
                 <td>{#if record.sent_home}<span class="pill-home">{t("journal.colHome")}</span>{/if}</td>
                 <td class="actions">
                   <button type="button" class="btn btn-sm btn-secondary" onclick={() => openEdit(record)}>
-                    {t("common.rename")}
+                    {t("common.edit")}
                   </button>
                   <button type="button" class="btn btn-sm btn-link-danger" onclick={() => (deleting = record)}>
                     {t("common.delete")}
