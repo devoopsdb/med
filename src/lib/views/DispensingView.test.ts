@@ -58,6 +58,39 @@ describe("DispensingView", () => {
     expect(rowText).toContain("2");
     expect(rowText).toContain("Аспирин");
     expect(rowText).toContain("7А");
+    expect(screen.queryByRole("img", { name: "Домой" })).toBeNull();
+    // Пустые необязательные поля оставляют ячейку пустой, без прочерка.
+    const cells = rows[0].querySelectorAll("td");
+    expect(cells[4].textContent?.trim()).toBe("");
+    expect(cells[5].textContent?.trim()).toBe("");
+    expect(cells[7].textContent?.trim()).toBe("");
+  });
+
+  it("показывает действия кнопками-иконками с доступными именами", async () => {
+    render(DispensingView, { props: { visible: true, onToast: () => {} } });
+
+    await screen.findByText("Иван Иванов");
+
+    expect(screen.getByRole("button", { name: "Редактировать" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Удалить" })).toBeTruthy();
+    // Текст действий больше не рендерится: имя живёт только в aria-label.
+    expect(screen.queryByText("Редактировать")).toBeNull();
+  });
+
+  it("отмечает отправленную домой выдачу иконкой", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "list_dispensings") {
+        return { items: [{ ...record, sent_home: true }], total: 1 };
+      }
+      if (command.startsWith("search_")) return [];
+      return null;
+    });
+
+    render(DispensingView, { props: { visible: true, onToast: () => {} } });
+
+    await screen.findByText("Иван Иванов");
+
+    expect(screen.getByRole("img", { name: "Домой" })).toBeTruthy();
   });
 
   it("передаёт текст поиска в запрос журнала", async () => {

@@ -3,6 +3,9 @@
   // oxlint-disable no-unused-vars -- identifiers are used from Svelte markup
   import { untrack } from "svelte";
   import DictionaryCard from "../components/DictionaryCard.svelte";
+  import DictionaryListModal from "../components/DictionaryListModal.svelte";
+  import DictionaryRows from "../components/DictionaryRows.svelte";
+  import type { DictionaryRowView } from "../dictionaryRow";
   import {
     deleteMedication,
     deleteStudent,
@@ -21,21 +24,32 @@
 
   let { visible, onToast }: Props = $props();
 
+  /** Сколько строк карточка показывает до кнопки «Показать все». */
+  const PREVIEW_LIMIT = 5;
+
   let students = $state<StudentSummary[]>([]);
   let medications = $state<MedicationSummary[]>([]);
   let loading = $state(false);
-
-  let editingStudentId = $state<number | null>(null);
-  let studentName = $state("");
-  let studentError = $state("");
-
-  let editingMedicationId = $state<number | null>(null);
-  let medicationName = $state("");
-  let medicationError = $state("");
-
-  let deletingStudent = $state<StudentSummary | null>(null);
-  let deletingMedication = $state<MedicationSummary | null>(null);
   let busy = $state(false);
+
+  let studentsOpen = $state(false);
+  let medicationsOpen = $state(false);
+  let deletingStudent = $state<DictionaryRowView | null>(null);
+  let deletingMedication = $state<DictionaryRowView | null>(null);
+
+  // Превью и окно работают с общей формой строки, поэтому видят один и тот же
+  // порядок: бэкенд уже отсортировал его по нормализованному имени.
+  const studentRows = $derived<DictionaryRowView[]>(
+    students.map((student) => ({ id: student.id, name: student.full_name })),
+  );
+  const medicationRows = $derived<DictionaryRowView[]>(
+    medications.map((medication) => ({ id: medication.id, name: medication.name })),
+  );
+
+  const studentPreview = $derived(studentRows.slice(0, PREVIEW_LIMIT));
+  const medicationPreview = $derived(medicationRows.slice(0, PREVIEW_LIMIT));
+  const studentsHasMore = $derived(studentRows.length > PREVIEW_LIMIT);
+  const medicationsHasMore = $derived(medicationRows.length > PREVIEW_LIMIT);
 
   $effect(() => {
     if (!visible) return;
@@ -58,56 +72,25 @@
     }
   }
 
-  function startEditStudent(student: StudentSummary) {
-    editingStudentId = student.id;
-    studentName = student.full_name;
-    studentError = "";
+  /** Отказ бэкенда пробрасывается в таблицу: она показывает его в строке правки. */
+  async function saveStudent(id: number, name: string) {
+    await updateStudent(id, name);
+    onToast(t("dict.updated"), "success");
+    await reload();
   }
 
-  async function saveStudent(id: number) {
-    if (busy) return;
-    studentError = "";
-    if (!studentName.trim()) {
-      studentError = t("dict.errStudentName");
-      return;
-    }
-    busy = true;
-    try {
-      await updateStudent(id, studentName.trim());
-      editingStudentId = null;
-      onToast(t("dict.updated"), "success");
-      await reload();
-    } catch (error) {
-      studentError = String(error);
-    } finally {
-      busy = false;
-    }
+  async function saveMedication(id: number, name: string) {
+    await updateMedication(id, name);
+    onToast(t("dict.updated"), "success");
+    await reload();
   }
 
-  function startEditMedication(medication: MedicationSummary) {
-    editingMedicationId = medication.id;
-    medicationName = medication.name;
-    medicationError = "";
+  function startDeleteStudent(row: DictionaryRowView) {
+    deletingStudent = row;
   }
 
-  async function saveMedication(id: number) {
-    if (busy) return;
-    medicationError = "";
-    if (!medicationName.trim()) {
-      medicationError = t("dict.errMedicationName");
-      return;
-    }
-    busy = true;
-    try {
-      await updateMedication(id, medicationName.trim());
-      editingMedicationId = null;
-      onToast(t("dict.updated"), "success");
-      await reload();
-    } catch (error) {
-      medicationError = String(error);
-    } finally {
-      busy = false;
-    }
+  function startDeleteMedication(row: DictionaryRowView) {
+    deletingMedication = row;
   }
 
   async function confirmDeleteStudent() {
@@ -153,73 +136,23 @@
       <p class="muted section-hint">{t("dict.studentsHint")}</p>
     </header>
 
-    <table class="table">
-      <thead>
-        <tr>
-          <th>{t("journal.colFullName")}</th>
-          <th class="numeric">{t("dict.colDispensing")}</th>
-          <th class="numeric">{t("dict.colTotalPcs", { unit: t("common.pcs") })}</th>
-          <th><span class="visually-hidden">{t("common.actions")}</span></th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each students as student (student.id)}
-          {#if editingStudentId === student.id}
-            <tr class="editing-row">
-              <td colspan="4">
-                <div class="inline-form">
-                  <input class="input" aria-label={t("field.fullName")} bind:value={studentName} />
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-primary"
-                    disabled={busy}
-                    onclick={() => void saveStudent(student.id)}
-                  >
-                    {t("common.save")}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-secondary"
-                    onclick={() => (editingStudentId = null)}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                </div>
-                {#if studentError}<span class="field-error">{studentError}</span>{/if}
-              </td>
-            </tr>
-          {:else}
-            <tr>
-              <td>{student.full_name}</td>
-              <td class="numeric">{student.dispensing_count}</td>
-              <td class="numeric">{student.total_quantity}</td>
-              <td class="actions">
-                <button
-                  type="button"
-                  class="btn btn-sm btn-secondary"
-                  onclick={() => startEditStudent(student)}
-                >
-                  {t("common.rename")}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-link-danger"
-                  onclick={() => (deletingStudent = student)}
-                >
-                  {t("common.delete")}
-                </button>
-              </td>
-            </tr>
-          {/if}
-        {:else}
-          <tr>
-            <td colspan="4" class="empty-note">
-              {loading ? t("common.loading") : t("dict.studentsEmpty")}
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
+    <DictionaryRows
+      rows={studentPreview}
+      nameLabel={t("journal.colFullName")}
+      {loading}
+      emptyText={t("dict.studentsEmpty")}
+      emptyError={t("dict.errStudentName")}
+      onSave={saveStudent}
+      onDelete={startDeleteStudent}
+    />
+
+    {#if studentsHasMore}
+      <div class="card-foot">
+        <button type="button" class="btn btn-secondary" onclick={() => (studentsOpen = true)}>
+          {t("dict.showAll")}
+        </button>
+      </div>
+    {/if}
   </section>
 
   <section class="card section-card" aria-labelledby="medications-title">
@@ -231,73 +164,23 @@
       <p class="muted section-hint">{t("dict.medicationsHint")}</p>
     </header>
 
-    <table class="table">
-      <thead>
-        <tr>
-          <th>{t("reports.colName")}</th>
-          <th class="numeric">{t("dict.colDispensing")}</th>
-          <th class="numeric">{t("dict.colTotalPcs", { unit: t("common.pcs") })}</th>
-          <th><span class="visually-hidden">{t("common.actions")}</span></th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each medications as medication (medication.id)}
-          {#if editingMedicationId === medication.id}
-            <tr class="editing-row">
-              <td colspan="4">
-                <div class="inline-form">
-                  <input class="input" aria-label={t("field.medication")} bind:value={medicationName} />
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-primary"
-                    disabled={busy}
-                    onclick={() => void saveMedication(medication.id)}
-                  >
-                    {t("common.save")}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-secondary"
-                    onclick={() => (editingMedicationId = null)}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                </div>
-                {#if medicationError}<span class="field-error">{medicationError}</span>{/if}
-              </td>
-            </tr>
-          {:else}
-            <tr>
-              <td>{medication.name}</td>
-              <td class="numeric">{medication.dispensing_count}</td>
-              <td class="numeric">{medication.total_quantity}</td>
-              <td class="actions">
-                <button
-                  type="button"
-                  class="btn btn-sm btn-secondary"
-                  onclick={() => startEditMedication(medication)}
-                >
-                  {t("common.rename")}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-link-danger"
-                  onclick={() => (deletingMedication = medication)}
-                >
-                  {t("common.delete")}
-                </button>
-              </td>
-            </tr>
-          {/if}
-        {:else}
-          <tr>
-            <td colspan="4" class="empty-note">
-              {loading ? t("common.loading") : t("dict.medicationsEmpty")}
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
+    <DictionaryRows
+      rows={medicationPreview}
+      nameLabel={t("reports.colName")}
+      {loading}
+      emptyText={t("dict.medicationsEmpty")}
+      emptyError={t("dict.errMedicationName")}
+      onSave={saveMedication}
+      onDelete={startDeleteMedication}
+    />
+
+    {#if medicationsHasMore}
+      <div class="card-foot">
+        <button type="button" class="btn btn-secondary" onclick={() => (medicationsOpen = true)}>
+          {t("dict.showAll")}
+        </button>
+      </div>
+    {/if}
   </section>
 
   <DictionaryCard
@@ -337,18 +220,39 @@
   />
 </div>
 
+{#if studentsOpen}
+  <DictionaryListModal
+    kind="student"
+    title={t("dict.students")}
+    rows={studentRows}
+    nameLabel={t("journal.colFullName")}
+    {loading}
+    emptyText={t("dict.studentsEmpty")}
+    emptyError={t("dict.errStudentName")}
+    closeOnEscape={deletingStudent === null}
+    onSave={saveStudent}
+    onDelete={startDeleteStudent}
+    onClose={() => (studentsOpen = false)}
+  />
+{/if}
+
 {#if deletingStudent}
   <div class="overlay" role="presentation">
     <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="delete-student-title">
       <h2 id="delete-student-title">{t("dict.deleteStudentTitle")}</h2>
       <p class="muted">
-        {t("dict.deleteStudentBody", { name: deletingStudent.full_name })}
+        {t("dict.deleteStudentBody", { name: deletingStudent.name })}
       </p>
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" onclick={() => (deletingStudent = null)}>
           {t("common.cancel")}
         </button>
-        <button type="button" class="btn btn-danger" disabled={busy} onclick={() => void confirmDeleteStudent()}>
+        <button
+          type="button"
+          class="btn btn-danger"
+          disabled={busy}
+          onclick={() => void confirmDeleteStudent()}
+        >
           {busy ? t("common.deleting") : t("common.delete")}
         </button>
       </div>
@@ -356,15 +260,40 @@
   </div>
 {/if}
 
+{#if medicationsOpen}
+  <DictionaryListModal
+    kind="medication"
+    title={t("dict.medications")}
+    rows={medicationRows}
+    nameLabel={t("reports.colName")}
+    {loading}
+    emptyText={t("dict.medicationsEmpty")}
+    emptyError={t("dict.errMedicationName")}
+    closeOnEscape={deletingMedication === null}
+    onSave={saveMedication}
+    onDelete={startDeleteMedication}
+    onClose={() => (medicationsOpen = false)}
+  />
+{/if}
+
 {#if deletingMedication}
   <div class="overlay" role="presentation">
-    <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="delete-medication-title">
+    <div
+      class="modal card"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="delete-medication-title"
+    >
       <h2 id="delete-medication-title">{t("dict.deleteMedicationTitle")}</h2>
       <p class="muted">
         {t("dict.deleteMedicationBody", { name: deletingMedication.name })}
       </p>
       <div class="modal-actions">
-        <button type="button" class="btn btn-secondary" onclick={() => (deletingMedication = null)}>
+        <button
+          type="button"
+          class="btn btn-secondary"
+          onclick={() => (deletingMedication = null)}
+        >
           {t("common.cancel")}
         </button>
         <button
@@ -392,9 +321,4 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
-
-  .editing-row td {
-    background: var(--white);
-  }
-
 </style>

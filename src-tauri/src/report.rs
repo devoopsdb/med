@@ -23,21 +23,26 @@ pub const RANGE_WHERE: &str =
 /// экране не могут разъехаться.
 pub const FEVER_THRESHOLD_C: f64 = 37.0;
 
+/// Нижняя граница нормы: ниже неё температура считается пониженной. Вместе с
+/// `FEVER_THRESHOLD_C` задаёт все границы корзин — и в SQL, и в подписях.
+pub const TEMP_LOW_C: f64 = 36.0;
+
 /// Фиксированный набор корзин температуры в порядке отображения: интерфейс
 /// не собирает их сам и не зависит от того, какие значения встретились.
 const TEMPERATURE_BUCKETS: [&str; 6] = ["none", "low", "normal", "subfebrile", "fever", "high"];
 
 /// Подпись корзины на языке интерфейса. Числовые диапазоны одинаковы во всех
 /// языках, поэтому переводятся только края шкалы и отсутствие измерения.
-fn temperature_label(lang: Lang, key: &str) -> &'static str {
+fn temperature_label(lang: Lang, key: &str) -> String {
+    let range = |from: f64, to: f64| format!("{from:.1}–{to:.1}");
     match key {
-        "none" => tr(lang, Key::TemperatureNotMeasured),
-        "low" => tr(lang, Key::TemperatureBelow),
-        "high" => tr(lang, Key::TemperatureHigh),
-        "normal" => "36.0–36.9",
-        "subfebrile" => "37.0–37.9",
-        "fever" => "38.0–38.9",
-        _ => "",
+        "none" => tr(lang, Key::TemperatureNotMeasured).to_string(),
+        "low" => tr(lang, Key::TemperatureBelow).to_string(),
+        "high" => tr(lang, Key::TemperatureHigh).to_string(),
+        "normal" => range(TEMP_LOW_C, FEVER_THRESHOLD_C - 0.1),
+        "subfebrile" => range(FEVER_THRESHOLD_C, FEVER_THRESHOLD_C + 0.9),
+        "fever" => range(FEVER_THRESHOLD_C + 1.0, FEVER_THRESHOLD_C + 1.9),
+        _ => String::new(),
     }
 }
 
@@ -246,7 +251,7 @@ fn query_diagnoses(
     let missing = tr(lang, Key::MissingValue);
     let sql = format!(
         r#"
-        SELECT COALESCE(dg.name, '{missing}') AS name,
+        SELECT COALESCE(dg.name, ?3) AS name,
                COALESCE(SUM(dm.quantity), 0) AS total_quantity,
                COUNT(DISTINCT d.id) AS cnt
         FROM dispensings d
@@ -261,7 +266,7 @@ fn query_diagnoses(
         .prepare(&sql)
         .map_err(|e| tr1(lang, Key::ErrPrepareDiagnosisReport, e))?;
     let rows = stmt
-        .query_map(params![bounds.start, bounds.end], |row| {
+        .query_map(params![bounds.start, bounds.end, missing], |row| {
             Ok(QuantitySlice {
                 name: row.get(0)?,
                 total_quantity: row.get(1)?,
@@ -332,10 +337,10 @@ fn query_temperature_buckets(
         r#"
         SELECT CASE
                  WHEN d.temperature IS NULL THEN 'none'
-                 WHEN d.temperature < 36.0  THEN 'low'
-                 WHEN d.temperature < 37.0  THEN 'normal'
-                 WHEN d.temperature < 38.0  THEN 'subfebrile'
-                 WHEN d.temperature < 39.0  THEN 'fever'
+                 WHEN d.temperature < ?3 THEN 'low'
+                 WHEN d.temperature < ?4 THEN 'normal'
+                 WHEN d.temperature < ?4 + 1.0 THEN 'subfebrile'
+                 WHEN d.temperature < ?4 + 2.0 THEN 'fever'
                  ELSE 'high'
                END AS bucket,
                COUNT(*) AS cnt
@@ -348,9 +353,10 @@ fn query_temperature_buckets(
         .prepare(&sql)
         .map_err(|e| tr1(lang, Key::ErrPrepareTemperatureReport, e))?;
     let rows = stmt
-        .query_map(params![bounds.start, bounds.end], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
+        .query_map(
+            params![bounds.start, bounds.end, TEMP_LOW_C, FEVER_THRESHOLD_C],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
         .map_err(|e| tr1(lang, Key::ErrCalcTemperatureReport, e))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| tr1(lang, Key::ErrCalcTemperatureReport, e))?;
@@ -359,7 +365,7 @@ fn query_temperature_buckets(
         .iter()
         .map(|key| TemperatureBucket {
             key: (*key).to_string(),
-            label: temperature_label(lang, key).to_string(),
+            label: temperature_label(lang, key),
             visit_count: rows
                 .iter()
                 .find(|(row_key, _)| row_key == key)
@@ -587,9 +593,10 @@ fn query_hour(lang: Lang, conn: &Connection, bounds: &Bounds) -> Result<Vec<Hour
         .collect())
 }
 
-/// Сводные срезы, которые нужны и странице отчётов, и листу «Сводка» в книге
-/// Excel. Отдельная функция, чтобы экспорт не платил за полный `ReportPayload`
-/// с топами и динамикой, которые ему не нужны.
+/// Срез, который нужен только странице отчётов: он же промежуточный шаг для
+/// `get_report_data_core`. Вынесен отдельно, чтобы полный `ReportPayload` не
+/// собирался ради нескольких KPI. Лист книги Excel эти данные не использует —
+/// в книге один лист «Siyahı» с журналом выдачи.
 #[derive(Debug, Serialize)]
 pub struct ReportSummary {
     pub kpi: Kpi,
@@ -1340,6 +1347,79 @@ mod tests {
             bucket(&report, "none").visit_count,
             2,
             "температура не мерилась"
+        );
+    }
+
+    /// Подписи корзин собираются из `TEMP_LOW_C` и `FEVER_THRESHOLD_C`:
+    /// правка константы меняет и границы в SQL, и текст в интерфейсе.
+    #[test]
+    fn temperature_labels_follow_thresholds() {
+        let mut conn = open_memory();
+        seed(
+            &mut conn,
+            "Иван Иванов",
+            "Анальгин",
+            1,
+            "2026-12-10T09:15:00",
+        );
+
+        let report =
+            get_report_data_core(Lang::Az, &conn, &custom("2026-12-10", "2026-12-10")).unwrap();
+
+        assert_eq!(bucket(&report, "normal").label, "36.0–36.9");
+        assert_eq!(bucket(&report, "subfebrile").label, "37.0–37.9");
+        assert_eq!(bucket(&report, "fever").label, "38.0–38.9");
+    }
+
+    /// При равенстве метрик порядок задаёт не код символа: `Ş` идёт раньше `Z`
+    /// в азербайджанском алфавите, а `8А` — раньше `10А` как число.
+    #[test]
+    fn ordering_tie_break_follows_az_alphabet_and_grade_order() {
+        let mut conn = open_memory();
+        for (full_name, grade, issued) in [
+            ("Zaur", "10А", "2026-12-10T09:15:00"),
+            ("Şərəf", "8А", "2026-12-10T10:15:00"),
+        ] {
+            create_dispensing_core(
+                Lang::Az,
+                &mut conn,
+                &CreateDispensingInput {
+                    full_name: full_name.to_string(),
+                    medications: vec![CreateMedicationLine {
+                        medication_name: "Анальгин".to_string(),
+                        quantity: 1,
+                    }],
+                    issued_at: issued.to_string(),
+                    grade: grade.to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+
+        let report =
+            get_report_data_core(Lang::Az, &conn, &custom("2026-12-10", "2026-12-10")).unwrap();
+
+        let students: Vec<&str> = report
+            .students
+            .iter()
+            .map(|item| item.full_name.as_str())
+            .collect();
+        assert_eq!(
+            students,
+            vec!["Şərəf", "Zaur"],
+            "равные метрики разводит азербайджанский алфавит, а не код символа"
+        );
+
+        let grades: Vec<&str> = report
+            .grades
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(
+            grades,
+            vec!["8А", "10А"],
+            "равные метрики разводит число класса, а не строка"
         );
     }
 }

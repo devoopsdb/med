@@ -1,7 +1,6 @@
 <script lang="ts">
   // oxlint-disable no-unused-vars -- identifiers are used from Svelte markup
   import { untrack } from "svelte";
-  import { Chart, registerables } from "chart.js";
   import {
     getReportData,
     type ReportDateRange,
@@ -10,18 +9,17 @@
   } from "../api";
   import { formatDisplayDate, parseDisplayDate, toLocalDateIso } from "../dates";
   import DatePicker from "../components/DatePicker.svelte";
+  import ReportChartCard from "../components/ReportChartCard.svelte";
   import ReportDetailsModal from "../components/ReportDetailsModal.svelte";
-  import { formatNumber, t } from "../i18n/index.svelte";
-
-  Chart.register(...registerables);
+  import { formatNumber, getLocale, t } from "../i18n/index.svelte";
+  import { azCompare, gradeCompare } from "../sort";
 
   interface Props {
     visible: boolean;
-    onToast: (message: string, kind: "success" | "error") => void;
     onExportRange: (range: ReportDateRange | null) => void;
   }
 
-  let { visible, onToast, onExportRange }: Props = $props();
+  let { visible, onExportRange }: Props = $props();
 
   type RangeKind = "all_time" | "today" | "last_7_days" | "last_30_days" | "custom";
   type PersonEntity = "students" | "grades";
@@ -52,10 +50,20 @@
     { kind: "custom", label: t("reports.periodCustom") },
   ]);
 
-  // Один акцент: DESIGN.md запрещает второй синий на светлых поверхностях.
-  const accent = "#0066cc";
-  const inkTicks = "#515154";
-  const gridColor = "#ececee";
+  /** Нормативные прозрачности корзин температуры: меняются только вместе со спекой. */
+  const TEMPERATURE_ALPHA: Record<string, number> = {
+    none: 0.25,
+    low: 0.25,
+    normal: 0.25,
+    subfebrile: 0.55,
+    fever: 1,
+    high: 1,
+  };
+
+  /** Неизвестный ключ корзины показывается полной непрозрачностью, а не исчезает. */
+  function temperatureColor(key: string): string {
+    return `rgba(0, 102, 204, ${TEMPERATURE_ALPHA[key] ?? 1})`;
+  }
 
   function daysAgo(days: number): string {
     const date = new Date();
@@ -73,23 +81,32 @@
   let customTo = $state(daysAgo(0));
   let rangeError = $state("");
   let report = $state<ReportPayload | null>(null);
+  /** Диапазон последнего успешного ответа: по нему подписан баннер и выгрузка. */
+  let lastLoadedRange = $state<ReportDateRange | null>(null);
   let loading = $state(false);
+  /** Обновить не удалось: то, что на экране, может быть от прошлого периода. */
+  let loadError = $state(false);
   let personEntity = $state<PersonEntity>("students");
   let personMetric = $state<PersonMetric>("quantity");
   let reason = $state<ReasonMode>("diagnoses");
   let activityMode = $state<ActivityMode>("weekday");
   let dynamicsMetric = $state<DynamicsMetric>("quantity");
   let details = $state<"medications" | "persons" | "reasons" | null>(null);
+  /** Кнопка, открывшая окно: на неё возвращается фокус после закрытия. */
+  let detailsTrigger = $state<HTMLElement | null>(null);
   let customTimer: ReturnType<typeof setTimeout> | undefined;
 
-  let medsCanvas = $state<HTMLCanvasElement | null>(null);
-  let personsCanvas = $state<HTMLCanvasElement | null>(null);
-  let reasonsCanvas = $state<HTMLCanvasElement | null>(null);
-  let temperatureCanvas = $state<HTMLCanvasElement | null>(null);
-  let dynamicsCanvas = $state<HTMLCanvasElement | null>(null);
-  let activityCanvas = $state<HTMLCanvasElement | null>(null);
-
   const isEmpty = $derived((report?.kpi.visit_count ?? 0) === 0);
+
+  /** Первая загрузка провалилась: показывать нечего, и «нет записей» было бы неправдой. */
+  const noDataAtAll = $derived(loadError && report === null);
+
+  /**
+   * Диапазон введён с ошибкой, но на экране остался отчёт прошлого периода.
+   * Пометка важнее сообщения об ошибке загрузки: «Повторить» с некорректными
+   * датами ничего не сделает.
+   */
+  const showingOtherPeriod = $derived(rangeError !== "" && report !== null);
 
   const sentHomeShare = $derived.by(() => {
     const kpi = report?.kpi;
@@ -102,13 +119,9 @@
   const medicationRows = $derived(report?.medications ?? []);
   const temperatureRows = $derived<TemperatureBucket[]>(report?.temperature ?? []);
 
-  /** Имена сравниваются по коду символа — так же, как это делает SQLite. */
-  function compareName(a: string, b: string): number {
-    if (a === b) {
-      return 0;
-    }
-    return a < b ? -1 : 1;
-  }
+  /** Имена и классы сравниваются тем же правилом, что и на бэкенде. */
+  const nameCompare = (a: string, b: string): number =>
+    personEntity === "students" ? azCompare(a, b) : gradeCompare(a, b);
 
   const personRows = $derived.by(() => {
     const payload = report;
@@ -138,7 +151,7 @@
       if (secondary !== 0) {
         return secondary;
       }
-      return compareName(a.name, b.name);
+      return nameCompare(a.name, b.name);
     });
   });
 
@@ -159,6 +172,124 @@
           quantity: 0,
         }));
   });
+
+  /**
+   * Приоритет сообщений: провал загрузки > пустой период > пустой срез.
+   * Пустота среза достижима только для лекарств, первой помощи и температуры:
+   * обращаемость и диагнозы при любом визите непусты, поэтому своих флагов не имеют.
+   */
+  /**
+   * Приоритет сообщений: загрузка > провал загрузки > пустой период > пустой срез.
+   * Пока первого ответа нет, «нет данных» было бы утверждением о периоде, который
+   * ещё никто не проверял.
+   */
+  function emptyMessage(sliceMessage: string): string {
+    if (loading && report === null) {
+      return t("reports.loadingNote");
+    }
+    if (noDataAtAll) {
+      return t("reports.staleNone");
+    }
+    if (isEmpty) {
+      return t("reports.emptyNote");
+    }
+    return sliceMessage;
+  }
+
+  const medsEmpty = $derived(emptyMessage(medicationRows.length === 0 ? t("reports.emptyMedications") : ""));
+  const personsEmpty = $derived(emptyMessage(""));
+  const reasonsEmpty = $derived(
+    emptyMessage(reason === "first_aid" && reasonRows.length === 0 ? t("reports.emptyFirstAid") : ""),
+  );
+
+  const temperatureMeasured = $derived(
+    temperatureRows.reduce((sum, row) => (row.key === "none" ? sum : sum + row.visit_count), 0),
+  );
+  const temperatureNone = $derived(temperatureRows.find((row) => row.key === "none")?.visit_count ?? 0);
+  const temperatureEmpty = $derived(
+    emptyMessage(temperatureMeasured === 0 ? t("reports.emptyTemperature", { count: temperatureNone }) : ""),
+  );
+
+  const dynamicsValues = $derived(
+    (report?.dynamics ?? []).map((point) =>
+      dynamicsMetric === "quantity"
+        ? point.total_quantity
+        : dynamicsMetric === "visits"
+          ? point.visit_count
+          : point.sent_home_count,
+    ),
+  );
+  const dynamicsEmpty = $derived(
+    emptyMessage(
+      dynamicsValues.length === 0 || dynamicsValues.every((value) => value === 0) ? t("reports.emptyMetric") : "",
+    ),
+  );
+
+  const activityRows = $derived(
+    activityMode === "weekday"
+      ? (report?.weekday_activity ?? []).map((point) => ({ label: point.day_label, value: point.total_quantity }))
+      : (report?.hour_activity ?? []).map((point) => ({ label: point.hour_label, value: point.total_quantity })),
+  );
+  const activityEmpty = $derived(
+    emptyMessage(
+      activityRows.length === 0 || activityRows.every((row) => row.value === 0) ? t("reports.emptyMetric") : "",
+    ),
+  );
+
+  /** Доступное имя: тема остаётся префиксом, числа дописываются сводкой. */
+  function chartLabel(theme: string, rows: Array<{ name: string; value: number }>): string {
+    if (rows.length === 0) {
+      return theme;
+    }
+    let leader = rows[0];
+    for (const row of rows) {
+      if (row.value > leader.value) {
+        leader = row;
+      }
+    }
+    return `${theme}. ${t("reports.chartSummary", {
+      count: rows.length,
+      name: leader.name,
+      value: formatNumber(leader.value),
+    })}`;
+  }
+
+  const medsLabel = $derived(
+    chartLabel(
+      t("reports.chartMedsAria"),
+      medicationRows.map((row) => ({ name: row.name, value: row.total_quantity })),
+    ),
+  );
+  const personsLabel = $derived(
+    chartLabel(
+      t("reports.chartPersonsAria"),
+      personRows.map((row) => ({ name: row.name, value: personMetric === "quantity" ? row.quantity : row.visits })),
+    ),
+  );
+  const reasonsLabel = $derived(
+    chartLabel(
+      t("reports.chartReasonsAria"),
+      reasonRows.map((row) => ({ name: row.name, value: row.visits })),
+    ),
+  );
+  const temperatureLabel = $derived(
+    chartLabel(
+      t("reports.chartTemperatureAria"),
+      temperatureRows.map((row) => ({ name: row.label, value: row.visit_count })),
+    ),
+  );
+  const dynamicsLabel = $derived(
+    chartLabel(
+      t("reports.chartDynamicsAria"),
+      (report?.dynamics ?? []).map((point, index) => ({ name: point.label, value: dynamicsValues[index] ?? 0 })),
+    ),
+  );
+  const activityLabel = $derived(
+    chartLabel(
+      t("reports.chartActivityAria"),
+      activityRows.map((row) => ({ name: row.label, value: row.value })),
+    ),
+  );
 
   const detailsData = $derived.by<DetailsData | null>(() => {
     if (!details) {
@@ -220,9 +351,22 @@
   });
 
   $effect(() => {
+    // Таймер дебаунса не должен доживать до размонтирования.
+    return () => {
+      if (customTimer) {
+        clearTimeout(customTimer);
+      }
+    };
+  });
+
+  $effect(() => {
     if (!visible) {
       return;
     }
+    // Подписи срезов — корзины температуры, отсутствующий диагноз, дни —
+    // приходят с бэкенда готовыми строками: без перезапроса после смены
+    // языка они остаются на прежнем.
+    getLocale();
     untrack(() => void reload());
   });
 
@@ -250,7 +394,6 @@
 
   async function reload() {
     const range = resolveRange();
-    onExportRange(range);
     if (!range) {
       return;
     }
@@ -258,11 +401,26 @@
     loading = true;
     try {
       report = await getReportData(range);
-    } catch (error) {
-      onToast(String(error), "error");
+      loadError = false;
+      // Выгрузка следует за экраном: диапазон объявляется только после успеха.
+      lastLoadedRange = range;
+      onExportRange(range);
+    } catch {
+      // Об ошибке сообщает баннер: тост исчезал раньше, чем его успевали прочесть.
+      loadError = true;
     } finally {
       loading = false;
     }
+  }
+
+  function openDetails(target: EventTarget | null, which: "medications" | "persons" | "reasons") {
+    detailsTrigger = target instanceof HTMLElement ? target : null;
+    details = which;
+  }
+
+  function closeDetails() {
+    details = null;
+    detailsTrigger?.focus();
   }
 
   function selectKind(next: RangeKind) {
@@ -280,215 +438,105 @@
     customTimer = setTimeout(() => void reload(), 400);
   }
 
-  function periodLabel(): string {
-    if (kind === "custom") {
-      return t("reports.periodLabel", {
-        range: t("reports.periodRange", {
-          from: customFrom ? formatDisplayDate(customFrom) : "—",
-          to: customTo ? formatDisplayDate(customTo) : "—",
-        }),
+  /** Название любого диапазона: одно и то же для шапки модалки и баннера. */
+  function rangeLabel(range: ReportDateRange | null): string {
+    if (!range) {
+      return "";
+    }
+    if (range.kind === "custom") {
+      return t("reports.periodRange", {
+        from: range.from_date ? formatDisplayDate(range.from_date) : "—",
+        to: range.to_date ? formatDisplayDate(range.to_date) : "—",
       });
     }
-    const label = periods.find((period) => period.kind === kind)?.label ?? "";
-    return t("reports.periodLabel", { range: label.toLowerCase() });
+    const label = periods.find((period) => period.kind === range.kind)?.label ?? "";
+    return label.toLowerCase();
   }
 
-  function baseOptions(horizontal: boolean, tickSize = 14) {
-    return {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false as const,
-      plugins: {
-        legend: { display: false },
-      },
-      scales: {
-        x: {
-          grid: { display: horizontal, color: gridColor },
-          ticks: {
-            color: inkTicks,
-            font: { size: tickSize },
-            maxRotation: 0,
-            autoSkip: true,
-            autoSkipPadding: 12,
-          },
-        },
-        y: {
-          beginAtZero: true,
-          grid: { display: !horizontal, color: gridColor },
-          ticks: { color: inkTicks, font: { size: tickSize } },
-        },
-      },
-    };
+  /** Диапазон, выбранный в интерфейсе прямо сейчас — даже если он некорректен. */
+  function selectedRange(): ReportDateRange {
+    return kind === "custom" ? { kind: "custom", from_date: customFrom, to_date: customTo } : { kind };
   }
 
-  $effect(() => {
-    const canvas = medsCanvas;
-    const rows = medicationRows.slice(0, TOP_LIMIT);
-    if (!visible || !canvas || rows.length === 0) {
-      return;
-    }
-    const chart = new Chart(canvas, {
-      type: "bar",
-      data: {
-        labels: rows.map((row) => row.name),
-        datasets: [
-          {
-            data: rows.map((row) => row.total_quantity),
-            backgroundColor: accent,
-            borderRadius: 6,
-            barThickness: 16,
-          },
-        ],
-      },
-      options: { ...baseOptions(true), indexAxis: "y" },
-    });
-    return () => chart.destroy();
-  });
+  function periodLabel(): string {
+    return t("reports.periodLabel", { range: rangeLabel(selectedRange()) });
+  }
 
-  $effect(() => {
-    const canvas = personsCanvas;
-    const metric = personMetric;
-    const rows = personRows.slice(0, TOP_LIMIT);
-    if (!visible || !canvas || rows.length === 0) {
-      return;
-    }
-    const chart = new Chart(canvas, {
-      type: "bar",
-      data: {
-        labels: rows.map((row) => row.name),
-        datasets: [
-          {
-            data: rows.map((row) => (metric === "quantity" ? row.quantity : row.visits)),
-            backgroundColor: accent,
-            borderRadius: 6,
-            barThickness: 16,
-          },
-        ],
-      },
-      options: { ...baseOptions(true), indexAxis: "y" },
-    });
-    return () => chart.destroy();
-  });
+  const medsTop = $derived(medicationRows.slice(0, TOP_LIMIT));
+  const personsTop = $derived(personRows.slice(0, TOP_LIMIT));
+  const reasonsTop = $derived(reasonRows.slice(0, TOP_LIMIT));
 
-  $effect(() => {
-    const canvas = reasonsCanvas;
-    const rows = reasonRows.slice(0, TOP_LIMIT);
-    if (!visible || !canvas || rows.length === 0) {
-      return;
-    }
-    const chart = new Chart(canvas, {
-      type: "bar",
-      data: {
-        labels: rows.map((row) => row.name),
-        datasets: [
-          {
-            data: rows.map((row) => row.visits),
-            backgroundColor: accent,
-            borderRadius: 6,
-            barThickness: 16,
-          },
-        ],
-      },
-      options: { ...baseOptions(true), indexAxis: "y" },
-    });
-    return () => chart.destroy();
-  });
+  // Форма каждой диаграммы описывается здесь, а холст и его жизненный цикл
+  // держит `ReportChartCard`: шесть копий опций Chart.js больше не нужны.
+  const medsChart = $derived(
+    medsTop.length === 0
+      ? null
+      : {
+          type: "bar" as const,
+          horizontal: true,
+          labels: medsTop.map((row) => row.name),
+          values: medsTop.map((row) => row.total_quantity),
+        },
+  );
 
-  $effect(() => {
-    const canvas = temperatureCanvas;
-    const rows = temperatureRows;
-    if (!visible || !canvas || rows.length === 0) {
-      return;
-    }
-    const chart = new Chart(canvas, {
-      type: "bar",
-      data: {
-        labels: rows.map((row) => row.label),
-        datasets: [
-          {
-            data: rows.map((row) => row.visit_count),
-            backgroundColor: accent,
-            borderRadius: 4,
-            barThickness: 26,
-          },
-        ],
-      },
-      options: baseOptions(false, 12),
-    });
-    return () => chart.destroy();
-  });
+  const personsChart = $derived(
+    personsTop.length === 0
+      ? null
+      : {
+          type: "bar" as const,
+          horizontal: true,
+          labels: personsTop.map((row) => row.name),
+          values: personsTop.map((row) => (personMetric === "quantity" ? row.quantity : row.visits)),
+        },
+  );
 
-  $effect(() => {
-    const canvas = dynamicsCanvas;
-    const metric = dynamicsMetric;
-    const points = report?.dynamics ?? [];
-    if (!visible || !canvas || points.length === 0) {
-      return;
-    }
-    const chart = new Chart(canvas, {
-      type: "line",
-      data: {
-        labels: points.map((point) => point.label),
-        datasets: [
-          {
-            data: points.map((point) =>
-              metric === "quantity"
-                ? point.total_quantity
-                : metric === "visits"
-                  ? point.visit_count
-                  : point.sent_home_count,
-            ),
-            borderColor: accent,
-            backgroundColor: "rgba(0, 102, 204, 0.08)",
-            borderWidth: 2,
-            pointRadius: 2,
-            tension: 0.25,
-            fill: true,
-          },
-        ],
-      },
-      options: baseOptions(false, 12),
-    });
-    return () => chart.destroy();
-  });
+  const reasonsChart = $derived(
+    reasonsTop.length === 0
+      ? null
+      : {
+          type: "bar" as const,
+          horizontal: true,
+          labels: reasonsTop.map((row) => row.name),
+          values: reasonsTop.map((row) => row.visits),
+        },
+  );
 
-  $effect(() => {
-    const canvas = activityCanvas;
-    const mode = activityMode;
-    const payload = report;
-    if (!visible || !payload || !canvas) {
-      return;
-    }
-    const rows =
-      mode === "weekday"
-        ? payload.weekday_activity.map((point) => ({
-            label: point.day_label,
-            value: point.total_quantity,
-          }))
-        : payload.hour_activity.map((point) => ({
-            label: point.hour_label,
-            value: point.total_quantity,
-          }));
-    if (rows.every((row) => row.value === 0)) {
-      return;
-    }
-    const chart = new Chart(canvas, {
-      type: "bar",
-      data: {
-        labels: rows.map((row) => row.label),
-        datasets: [
-          {
-            data: rows.map((row) => row.value),
-            backgroundColor: accent,
-            borderRadius: 4,
-            barThickness: mode === "weekday" ? 22 : 10,
-          },
-        ],
-      },
-      options: baseOptions(false),
-    });
-    return () => chart.destroy();
-  });
+  const temperatureChart = $derived(
+    temperatureRows.length === 0
+      ? null
+      : {
+          type: "bar" as const,
+          labels: temperatureRows.map((row) => row.label),
+          values: temperatureRows.map((row) => row.visit_count),
+          colors: temperatureRows.map((row) => temperatureColor(row.key)),
+          barThickness: 26,
+          borderRadius: 4,
+          tickSize: 12,
+        },
+  );
+
+  const dynamicsChart = $derived(
+    (report?.dynamics ?? []).length === 0
+      ? null
+      : {
+          type: "line" as const,
+          labels: (report?.dynamics ?? []).map((point) => point.label),
+          values: dynamicsValues,
+          tickSize: 12,
+        },
+  );
+
+  const activityChart = $derived(
+    activityRows.length === 0
+      ? null
+      : {
+          type: "bar" as const,
+          labels: activityRows.map((row) => row.label),
+          values: activityRows.map((row) => row.value),
+          barThickness: activityMode === "weekday" ? 22 : 10,
+          borderRadius: 4,
+        },
+  );
 </script>
 
 <div class="page">
@@ -541,6 +589,19 @@
     {/if}
   </section>
 
+  {#if showingOtherPeriod}
+    <div class="stale-banner" role="status">
+      <span>{t("reports.staleOtherPeriod", { range: rangeLabel(lastLoadedRange) })}</span>
+    </div>
+  {:else if loadError}
+    <div class="stale-banner" role="status">
+      <span>{noDataAtAll ? t("reports.staleNone") : t("reports.staleData")}</span>
+      <button type="button" class="btn btn-sm btn-secondary" onclick={() => void reload()}>
+        {t("reports.retry")}
+      </button>
+    </div>
+  {/if}
+
   <section class="section-dark kpi-section" aria-labelledby="kpi-title">
     <div class="kpi-head">
       <h2 id="kpi-title">{t("reports.kpiTitle")}</h2>
@@ -578,247 +639,230 @@
   </section>
 
   <div class="charts">
-    <section class="chart-card" aria-labelledby="top-meds-title">
-      <header class="chart-head">
-        <h3 id="top-meds-title">{t("reports.topMedications")}</h3>
-        <div class="chart-controls">
-          <span class="chart-note">{t("reports.chartNotePcs")}</span>
-          {#if medicationRows.length > 0}
-            <button
-              type="button"
-              class="more-btn"
-              onclick={() => (details = "medications")}
-              aria-label={t("reports.showAllAria", { count: medicationRows.length })}
-            >
-              {t("reports.showAll", { count: medicationRows.length })}
-            </button>
-          {/if}
-        </div>
-      </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
-      {:else}
-        <div class="canvas-wrap">
-          <canvas bind:this={medsCanvas} aria-label={t("reports.chartMedsAria")}></canvas>
-        </div>
-      {/if}
-    </section>
+    <ReportChartCard
+      titleId="top-meds-title"
+      title={t("reports.topMedications")}
+      ariaLabel={medsLabel}
+      emptyNote={medsEmpty}
+      visible={visible}
+      config={medsChart}
+    >
+      {#snippet controls()}
+        <span class="chart-note">{t("reports.chartNotePcs")}</span>
+        {#if medicationRows.length > 0}
+          <button
+            type="button"
+            class="more-btn"
+            onclick={(event) => openDetails(event.currentTarget, "medications")}
+            aria-label={t("reports.showAllAria", { count: medicationRows.length })}
+          >
+            {t("reports.showAll", { count: medicationRows.length })}
+          </button>
+        {/if}
+      {/snippet}
+    </ReportChartCard>
 
-    <section class="chart-card" aria-labelledby="persons-title">
-      <header class="chart-head">
-        <h3 id="persons-title">{t("reports.persons")}</h3>
-        <div class="chart-controls">
-          <div class="toggle" role="group" aria-label={t("reports.toggleEntity")}>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={personEntity === "students"}
-              aria-pressed={personEntity === "students"}
-              onclick={() => (personEntity = "students")}
-            >
-              {t("reports.entityStudents")}
-            </button>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={personEntity === "grades"}
-              aria-pressed={personEntity === "grades"}
-              onclick={() => (personEntity = "grades")}
-            >
-              {t("reports.entityClasses")}
-            </button>
-          </div>
-          <div class="toggle" role="group" aria-label={t("reports.toggleMetric")}>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={personMetric === "quantity"}
-              aria-pressed={personMetric === "quantity"}
-              onclick={() => (personMetric = "quantity")}
-            >
-              {t("reports.metricPcs")}
-            </button>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={personMetric === "visits"}
-              aria-pressed={personMetric === "visits"}
-              onclick={() => (personMetric = "visits")}
-            >
-              {t("reports.metricVisits")}
-            </button>
-          </div>
-          {#if personRows.length > 0}
-            <button
-              type="button"
-              class="more-btn"
-              onclick={() => (details = "persons")}
-              aria-label={t("reports.showAllAria", { count: personRows.length })}
-            >
-              {t("reports.showAll", { count: personRows.length })}
-            </button>
-          {/if}
+    <ReportChartCard
+      titleId="persons-title"
+      title={t("reports.persons")}
+      ariaLabel={personsLabel}
+      emptyNote={personsEmpty}
+      visible={visible}
+      config={personsChart}
+    >
+      {#snippet controls()}
+        <div class="toggle" role="group" aria-label={t("reports.toggleEntity")}>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={personEntity === "students"}
+            aria-pressed={personEntity === "students"}
+            onclick={() => (personEntity = "students")}
+          >
+            {t("reports.entityStudents")}
+          </button>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={personEntity === "grades"}
+            aria-pressed={personEntity === "grades"}
+            onclick={() => (personEntity = "grades")}
+          >
+            {t("reports.entityClasses")}
+          </button>
         </div>
-      </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
-      {:else}
-        <div class="canvas-wrap">
-          <canvas bind:this={personsCanvas} aria-label={t("reports.chartPersonsAria")}></canvas>
+        <div class="toggle" role="group" aria-label={t("reports.toggleMetric")}>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={personMetric === "quantity"}
+            aria-pressed={personMetric === "quantity"}
+            onclick={() => (personMetric = "quantity")}
+          >
+            {t("reports.metricPcs")}
+          </button>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={personMetric === "visits"}
+            aria-pressed={personMetric === "visits"}
+            onclick={() => (personMetric = "visits")}
+          >
+            {t("reports.metricVisits")}
+          </button>
         </div>
-      {/if}
-    </section>
+        {#if personRows.length > 0}
+          <button
+            type="button"
+            class="more-btn"
+            onclick={(event) => openDetails(event.currentTarget, "persons")}
+            aria-label={t("reports.showAllAria", { count: personRows.length })}
+          >
+            {t("reports.showAll", { count: personRows.length })}
+          </button>
+        {/if}
+      {/snippet}
+    </ReportChartCard>
 
-    <section class="chart-card" aria-labelledby="reasons-title">
-      <header class="chart-head">
-        <h3 id="reasons-title">{t("reports.reasons")}</h3>
-        <div class="chart-controls">
-          <div class="toggle" role="group" aria-label={t("reports.toggleReason")}>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={reason === "diagnoses"}
-              aria-pressed={reason === "diagnoses"}
-              onclick={() => (reason = "diagnoses")}
-            >
-              {t("reports.reasonDiagnoses")}
-            </button>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={reason === "first_aid"}
-              aria-pressed={reason === "first_aid"}
-              onclick={() => (reason = "first_aid")}
-            >
-              {t("reports.reasonFirstAid")}
-            </button>
-          </div>
-          {#if reasonRows.length > 0}
-            <button
-              type="button"
-              class="more-btn"
-              onclick={() => (details = "reasons")}
-              aria-label={t("reports.showAllAria", { count: reasonRows.length })}
-            >
-              {t("reports.showAll", { count: reasonRows.length })}
-            </button>
-          {/if}
+    <ReportChartCard
+      titleId="reasons-title"
+      title={t("reports.reasons")}
+      ariaLabel={reasonsLabel}
+      emptyNote={reasonsEmpty}
+      visible={visible}
+      config={reasonsChart}
+    >
+      {#snippet controls()}
+        <div class="toggle" role="group" aria-label={t("reports.toggleReason")}>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={reason === "diagnoses"}
+            aria-pressed={reason === "diagnoses"}
+            onclick={() => (reason = "diagnoses")}
+          >
+            {t("reports.reasonDiagnoses")}
+          </button>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={reason === "first_aid"}
+            aria-pressed={reason === "first_aid"}
+            onclick={() => (reason = "first_aid")}
+          >
+            {t("reports.reasonFirstAid")}
+          </button>
         </div>
-      </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
-      {:else}
-        <div class="canvas-wrap">
-          <canvas bind:this={reasonsCanvas} aria-label={t("reports.chartReasonsAria")}></canvas>
-        </div>
-      {/if}
-    </section>
+        {#if reasonRows.length > 0}
+          <button
+            type="button"
+            class="more-btn"
+            onclick={(event) => openDetails(event.currentTarget, "reasons")}
+            aria-label={t("reports.showAllAria", { count: reasonRows.length })}
+          >
+            {t("reports.showAll", { count: reasonRows.length })}
+          </button>
+        {/if}
+      {/snippet}
+    </ReportChartCard>
 
-    <section class="chart-card" aria-labelledby="temperature-title">
-      <header class="chart-head">
-        <h3 id="temperature-title">{t("reports.temperature")}</h3>
+    <ReportChartCard
+      titleId="temperature-title"
+      title={t("reports.temperature")}
+      ariaLabel={temperatureLabel}
+      emptyNote={temperatureEmpty}
+      visible={visible}
+      config={temperatureChart}
+    >
+      {#snippet controls()}
         <span class="chart-note">{t("reports.chartNoteBuckets")}</span>
-      </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
-      {:else}
-        <div class="canvas-wrap">
-          <canvas bind:this={temperatureCanvas} aria-label={t("reports.chartTemperatureAria")}></canvas>
-        </div>
-      {/if}
-    </section>
+      {/snippet}
+    </ReportChartCard>
 
-    <section class="chart-card" aria-labelledby="dynamics-title">
-      <header class="chart-head">
-        <h3 id="dynamics-title">{t("reports.dynamics")}</h3>
-        <div class="chart-controls">
-          <div class="toggle" role="group" aria-label={t("reports.toggleDynamics")}>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={dynamicsMetric === "quantity"}
-              aria-pressed={dynamicsMetric === "quantity"}
-              onclick={() => (dynamicsMetric = "quantity")}
-            >
-              {t("reports.metricPcs")}
-            </button>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={dynamicsMetric === "visits"}
-              aria-pressed={dynamicsMetric === "visits"}
-              onclick={() => (dynamicsMetric = "visits")}
-            >
-              {t("reports.metricVisits")}
-            </button>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={dynamicsMetric === "sent_home"}
-              aria-pressed={dynamicsMetric === "sent_home"}
-              onclick={() => (dynamicsMetric = "sent_home")}
-            >
-              {t("reports.metricHome")}
-            </button>
-          </div>
-          <span class="chart-note">
-            {report?.dynamics_granularity === "month" ? t("reports.byMonth") : t("reports.byDay")}
-          </span>
+    <ReportChartCard
+      titleId="dynamics-title"
+      title={t("reports.dynamics")}
+      ariaLabel={dynamicsLabel}
+      emptyNote={dynamicsEmpty}
+      visible={visible}
+      config={dynamicsChart}
+    >
+      {#snippet controls()}
+        <div class="toggle" role="group" aria-label={t("reports.toggleDynamics")}>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={dynamicsMetric === "quantity"}
+            aria-pressed={dynamicsMetric === "quantity"}
+            onclick={() => (dynamicsMetric = "quantity")}
+          >
+            {t("reports.metricPcs")}
+          </button>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={dynamicsMetric === "visits"}
+            aria-pressed={dynamicsMetric === "visits"}
+            onclick={() => (dynamicsMetric = "visits")}
+          >
+            {t("reports.metricVisits")}
+          </button>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={dynamicsMetric === "sent_home"}
+            aria-pressed={dynamicsMetric === "sent_home"}
+            onclick={() => (dynamicsMetric = "sent_home")}
+          >
+            {t("reports.metricHome")}
+          </button>
         </div>
-      </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
-      {:else}
-        <div class="canvas-wrap">
-          <canvas bind:this={dynamicsCanvas} aria-label={t("reports.chartDynamicsAria")}></canvas>
-        </div>
-      {/if}
-    </section>
+        <span class="chart-note">
+          {report?.dynamics_granularity === "month" ? t("reports.byMonth") : t("reports.byDay")}
+        </span>
+      {/snippet}
+    </ReportChartCard>
 
-    <section class="chart-card" aria-labelledby="activity-title">
-      <header class="chart-head">
-        <h3 id="activity-title">{t("reports.activity")}</h3>
-        <div class="chart-controls">
-          <div class="toggle" role="group" aria-label={t("reports.toggleActivity")}>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={activityMode === "weekday"}
-              aria-pressed={activityMode === "weekday"}
-              onclick={() => (activityMode = "weekday")}
-            >
-              {t("reports.activityWeekdays")}
-            </button>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:active={activityMode === "hour"}
-              aria-pressed={activityMode === "hour"}
-              onclick={() => (activityMode = "hour")}
-            >
-              {t("reports.activityHours")}
-            </button>
-          </div>
+    <ReportChartCard
+      titleId="activity-title"
+      title={t("reports.activity")}
+      ariaLabel={activityLabel}
+      emptyNote={activityEmpty}
+      visible={visible}
+      config={activityChart}
+    >
+      {#snippet controls()}
+        <div class="toggle" role="group" aria-label={t("reports.toggleActivity")}>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={activityMode === "weekday"}
+            aria-pressed={activityMode === "weekday"}
+            onclick={() => (activityMode = "weekday")}
+          >
+            {t("reports.activityWeekdays")}
+          </button>
+          <button
+            type="button"
+            class="toggle-btn"
+            class:active={activityMode === "hour"}
+            aria-pressed={activityMode === "hour"}
+            onclick={() => (activityMode = "hour")}
+          >
+            {t("reports.activityHours")}
+          </button>
         </div>
-      </header>
-      {#if isEmpty}
-        <p class="empty-note">{t("reports.emptyNote")}</p>
-      {:else}
-        <div class="canvas-wrap">
-          <canvas bind:this={activityCanvas} aria-label={t("reports.chartActivityAria")}></canvas>
-        </div>
-      {/if}
-    </section>
+      {/snippet}
+    </ReportChartCard>
   </div>
 </div>
-
 {#if detailsData}
   <ReportDetailsModal
     title={detailsData.title}
     subtitle={periodLabel()}
     columns={detailsData.columns}
     rows={detailsData.rows}
-    onClose={() => (details = null)}
+    onClose={closeDetails}
   />
 {/if}
 
@@ -908,6 +952,20 @@
     font-size: 14px;
   }
 
+  .stale-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 12px 18px;
+    font-size: 14px;
+    color: var(--ink);
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+  }
+
   .kpi-grid {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -950,47 +1008,9 @@
     gap: 18px;
   }
 
-  .chart-card {
-    padding: 20px 22px 16px;
-    background: var(--white);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    min-width: 0;
-  }
-
-  .chart-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin-bottom: 14px;
-  }
-
-  .chart-head h3 {
-    font-size: 17px;
-  }
-
-  .chart-controls {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
   .chart-note {
     font-size: 12px;
     color: var(--ink-secondary);
-  }
-
-  .canvas-wrap {
-    position: relative;
-    height: 250px;
-  }
-
-  .canvas-wrap canvas {
-    width: 100% !important;
-    height: 100% !important;
   }
 
   .toggle {

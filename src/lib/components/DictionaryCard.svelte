@@ -1,6 +1,9 @@
 <script lang="ts">
   import { t } from "../i18n/index.svelte";
   import { untrack } from "svelte";
+  import DictionaryListModal from "./DictionaryListModal.svelte";
+  import DictionaryRows from "./DictionaryRows.svelte";
+  import type { DictionaryRowView } from "../dictionaryRow";
   import {
     deleteDictionaryEntry,
     listDictionary,
@@ -20,13 +23,22 @@
 
   let { kind, title, hint, emptyText, visible, onToast }: Props = $props();
 
+  /** Сколько строк карточка показывает до кнопки «Показать все». */
+  const PREVIEW_LIMIT = 5;
+
   let rows = $state<DictionaryRow[]>([]);
   let loading = $state(false);
-  let editingId = $state<number | null>(null);
-  let editName = $state("");
-  let editError = $state("");
-  let deleting = $state<DictionaryRow | null>(null);
+  let deleting = $state<DictionaryRowView | null>(null);
   let busy = $state(false);
+  let listOpen = $state(false);
+
+  // Таблица и окно работают с общей формой строки, поэтому обе видят один и тот
+  // же порядок: `list_dict_rows_core` уже отсортировал его на бэкенде.
+  const rowsView = $derived<DictionaryRowView[]>(
+    rows.map((row) => ({ id: row.id, name: row.name })),
+  );
+  const preview = $derived(rowsView.slice(0, PREVIEW_LIMIT));
+  const hasMore = $derived(rowsView.length > PREVIEW_LIMIT);
 
   $effect(() => {
     if (!visible) return;
@@ -44,30 +56,15 @@
     }
   }
 
-  function startEdit(row: DictionaryRow) {
-    editingId = row.id;
-    editName = row.name;
-    editError = "";
+  /** Отказ бэкенда пробрасывается в таблицу: она показывает его в строке правки. */
+  async function saveRow(id: number, name: string) {
+    await renameDictionaryEntry(kind, id, name);
+    onToast(t("dict.updated"), "success");
+    await reload();
   }
 
-  async function save(row: DictionaryRow) {
-    if (busy) return;
-    editError = "";
-    if (!editName.trim()) {
-      editError = t("dict.errEmpty");
-      return;
-    }
-    busy = true;
-    try {
-      await renameDictionaryEntry(kind, row.id, editName.trim());
-      editingId = null;
-      onToast(t("dict.updated"), "success");
-      await reload();
-    } catch (error) {
-      editError = String(error);
-    } finally {
-      busy = false;
-    }
+  function startDelete(row: DictionaryRowView) {
+    deleting = row;
   }
 
   async function confirmDelete() {
@@ -96,72 +93,40 @@
     <p class="muted section-hint">{hint}</p>
   </header>
 
-  <table class="table">
-    <thead>
-      <tr>
-        <th>{t("dict.colValue")}</th>
-        <th class="numeric">{t("dict.colDispensing")}</th>
-        <th><span class="visually-hidden">{t("common.actions")}</span></th>
-      </tr>
-    </thead>
-    <tbody>
-      {#each rows as row (row.id)}
-        {#if editingId === row.id}
-          <tr class="editing-row">
-            <td colspan="3">
-              <div class="inline-form">
-                <input class="input" aria-label={t("field.dictionaryValue")} bind:value={editName} />
-                <button
-                  type="button"
-                  class="btn btn-sm btn-primary"
-                  disabled={busy}
-                  onclick={() => void save(row)}
-                >
-                  {t("common.save")}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-secondary"
-                  onclick={() => (editingId = null)}
-                >
-                  {t("common.cancel")}
-                </button>
-              </div>
-              {#if editError}<span class="field-error">{editError}</span>{/if}
-            </td>
-          </tr>
-        {:else}
-          <tr>
-            <td>{row.name}</td>
-            <td class="numeric">{row.usage_count}</td>
-            <td class="actions">
-              <button
-                type="button"
-                class="btn btn-sm btn-secondary"
-                onclick={() => startEdit(row)}
-              >
-                {t("common.rename")}
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm btn-link-danger"
-                onclick={() => (deleting = row)}
-              >
-                {t("common.delete")}
-              </button>
-            </td>
-          </tr>
-        {/if}
-      {:else}
-        <tr>
-          <td colspan="3" class="empty-note">
-            {loading ? t("common.loading") : emptyText}
-          </td>
-        </tr>
-      {/each}
-    </tbody>
-  </table>
+  <DictionaryRows
+    rows={preview}
+    nameLabel={t("dict.colValue")}
+    {loading}
+    {emptyText}
+    emptyError={t("dict.errEmpty")}
+    onSave={saveRow}
+    onDelete={startDelete}
+  />
+
+  {#if hasMore}
+    <div class="card-foot">
+      <button type="button" class="btn btn-secondary" onclick={() => (listOpen = true)}>
+        {t("dict.showAll")}
+      </button>
+    </div>
+  {/if}
 </section>
+
+{#if listOpen}
+  <DictionaryListModal
+    {kind}
+    {title}
+    rows={rowsView}
+    nameLabel={t("dict.colValue")}
+    {loading}
+    {emptyText}
+    emptyError={t("dict.errEmpty")}
+    closeOnEscape={deleting === null}
+    onSave={saveRow}
+    onDelete={startDelete}
+    onClose={() => (listOpen = false)}
+  />
+{/if}
 
 {#if deleting}
   <div class="overlay" role="presentation">
@@ -186,5 +151,3 @@
     </div>
   </div>
 {/if}
-
-
