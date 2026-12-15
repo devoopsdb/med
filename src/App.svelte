@@ -14,10 +14,10 @@
   type Tab = "dispensing" | "reports" | "dictionaries";
   type ToastKind = "success" | "error";
 
-  const tabs = $derived<Array<{ id: Tab; label: string; title: string }>>([
-    { id: "dispensing", label: t("nav.dispensing"), title: t("title.dispensing") },
-    { id: "reports", label: t("nav.reports"), title: t("title.reports") },
-    { id: "dictionaries", label: t("nav.dictionaries"), title: t("title.dictionaries") },
+  const tabs = $derived<Array<{ id: Tab; label: string }>>([
+    { id: "dispensing", label: t("nav.dispensing") },
+    { id: "reports", label: t("nav.reports") },
+    { id: "dictionaries", label: t("nav.dictionaries") },
   ]);
 
   let activeTab = $state<Tab>("dispensing");
@@ -25,10 +25,6 @@
   let toastMessage = $state("");
   let toastKind = $state<ToastKind>("success");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
-
-  const activeTitle = $derived(
-    tabs.find((tab) => tab.id === activeTab)?.title ?? "",
-  );
 
   function showToast(message: string, kind: ToastKind) {
     toastMessage = message;
@@ -111,22 +107,18 @@
         {/each}
       </div>
       <div class="nav-end">
+        <button
+          type="button"
+          class="btn btn-primary nav-export"
+          onclick={() => void handleExport()}
+        >
+          {t("export.button")}
+        </button>
         <AppVersion />
         <LanguageSwitcher onChange={(locale) => persistLocale(locale)} />
       </div>
     </div>
   </nav>
-
-  <div class="sub-nav-frosted">
-    <div class="sub-inner">
-      {#if activeTitle}
-        <h1>{activeTitle}</h1>
-      {/if}
-      <button type="button" class="btn btn-primary export-btn" onclick={() => void handleExport()}>
-        {t("export.button")}
-      </button>
-    </div>
-  </div>
 
   <main class="content">
     <div class="tab-panel" hidden={activeTab !== "dispensing"}>
@@ -229,38 +221,13 @@
     box-shadow: inset 0 -2px 0 var(--link-dark);
   }
 
-  .sub-nav-frosted {
-    position: sticky;
-    top: 44px;
-    z-index: 25;
-    height: 52px;
-    background: var(--surface-muted);
-    border-bottom: 1px solid rgba(0, 0, 0, 0.08);
-  }
-
-  .sub-inner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 24px;
-    width: min(1760px, 100%);
-    height: 100%;
-    margin: 0 auto;
-    padding: 0 32px;
-  }
-
-  .sub-inner h1 {
-    font-size: 21px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-  }
-
-  .export-btn {
-    /* Заголовок вкладки может отсутствовать — кнопка всё равно справа. */
-    margin-left: auto;
-    min-height: 32px;
+  /* Полоса с заголовком вкладки и экспортом прокручивается вместе с содержимым:
+     закреплена только верхняя панель, а якорем при прокрутке служит шапка таблицы. */
+  /* Экспорт живёт в верхней панели: отдельной поднавигации больше нет. */
+  .nav-export {
+    min-height: 30px;
+    padding: 0 14px;
     font-size: 14px;
-    padding: 0 16px;
   }
 
   .content {

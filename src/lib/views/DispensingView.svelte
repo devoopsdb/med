@@ -85,7 +85,7 @@
   }
 
   function formatTemperature(value: number | null): string {
-    if (value === null) return "—";
+    if (value === null) return "";
     return formatTemperatureValue(value);
   }
 
@@ -115,10 +115,14 @@
       <div class="journal-filters">
         <label class="checkbox">
           <input type="checkbox" bind:checked={onlySentHome} onchange={() => void load(true)} />
-          <span>{t("journal.onlySentHome")}</span>
+          <span class="checkbox-text">
+            <span class="glyph" aria-hidden="true">🏠</span>
+            {t("journal.onlySentHome")}
+          </span>
         </label>
         <div class="search-field">
           <label class="visually-hidden" for="journal-search">{t("journal.searchAria")}</label>
+          <span class="search-icon glyph" aria-hidden="true">🔍</span>
           <input
             id="journal-search"
             class="input"
@@ -144,15 +148,15 @@
         <table class="table journal-table">
           <colgroup>
             <col style="width: 150px" />
-            <col style="width: 126px" />
-            <col style="width: 58px" />
-            <col style="width: 128px" />
+            <col style="width: 160px" />
+            <col style="width: 60px" />
+            <col />
+            <col style="width: 80px" />
+            <col />
+            <col />
+            <col style="width: 110px" />
+            <col style="width: 56px" />
             <col style="width: 88px" />
-            <col style="width: 138px" />
-            <col style="width: 102px" />
-            <col style="width: 92px" />
-            <col style="width: 74px" />
-            <col style="width: 176px" />
           </colgroup>
           <thead>
             <tr>
@@ -177,7 +181,7 @@
                 <td>
                   <div class="chips">
                     {#each record.medications as line (line.medication_id)}
-                      <span class="chip">{line.name} × {line.quantity}</span>
+                      <span class="chip" title={`${line.name} × ${line.quantity}`}>{line.name} × {line.quantity}</span>
                     {/each}
                   </div>
                 </td>
@@ -186,23 +190,46 @@
                   {#if record.first_aid.length > 0}
                     <div class="chips">
                       {#each record.first_aid as value (value)}
-                        <span class="chip">{value}</span>
+                        <span class="chip" title={value}>{value}</span>
                       {/each}
                     </div>
-                  {:else}
-                    <span class="empty-value">—</span>
                   {/if}
                 </td>
                 <td class="clamp" title={record.diagnosis_name ?? ""}>{record.diagnosis_name ?? "—"}</td>
-                <td class="clamp" title={record.note_name ?? ""}>{record.note_name ?? "—"}</td>
-                <td>{#if record.sent_home}<span class="pill-home">{t("journal.colHome")}</span>{/if}</td>
+                <td class="clamp" title={record.note_name ?? ""}>{record.note_name ?? ""}</td>
+                <td class="home-cell">
+                  {#if record.sent_home}
+                    <span
+                      class="glyph-mark"
+                      role="img"
+                      aria-label={t("journal.colHome")}
+                      title={t("journal.colHome")}
+                    >
+                      <span class="glyph" aria-hidden="true">🏠</span>
+                    </span>
+                  {/if}
+                </td>
                 <td class="actions">
-                  <button type="button" class="btn btn-sm btn-secondary" onclick={() => openEdit(record)}>
-                    {t("common.edit")}
-                  </button>
-                  <button type="button" class="btn btn-sm btn-link-danger" onclick={() => (deleting = record)}>
-                    {t("common.delete")}
-                  </button>
+                  <div class="row-actions">
+                    <button
+                      type="button"
+                      class="btn-icon"
+                      aria-label={t("common.edit")}
+                      title={t("common.edit")}
+                      onclick={() => openEdit(record)}
+                    >
+                      <span class="glyph" aria-hidden="true">✏️</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-icon"
+                      aria-label={t("common.delete")}
+                      title={t("common.delete")}
+                      onclick={() => (deleting = record)}
+                    >
+                      <span class="glyph" aria-hidden="true">🗑️</span>
+                    </button>
+                  </div>
                 </td>
               </tr>
             {:else}
@@ -259,20 +286,20 @@
   .page {
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 24px;
   }
 
   .journal {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 16px;
   }
 
   .journal-head {
     display: flex;
-    align-items: flex-end;
+    align-items: center;
     justify-content: space-between;
-    gap: 20px;
+    gap: 16px;
     flex-wrap: wrap;
   }
 
@@ -283,7 +310,7 @@
   .journal-filters {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
     flex-wrap: nowrap;
   }
 
@@ -310,22 +337,97 @@
     cursor: pointer;
   }
 
+  .checkbox-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Общий слот меток: фиксированная ширина держит раскладку при смене эмодзи на SVG. */
+  .glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    font-size: 14px;
+    line-height: 1;
+  }
+
   .search-field {
+    position: relative;
     flex: 0 0 360px;
     width: 360px;
   }
 
-  .table-card {
-    overflow: hidden;
+  .search-icon {
+    position: absolute;
+    top: 50%;
+    left: 12px;
+    transform: translateY(-50%);
+    pointer-events: none;
   }
 
+  .search-field .input {
+    min-height: 36px;
+    padding: 6px 14px 6px 38px;
+  }
+
+  /* Нативное увеличительное стекло WebKit дублировало бы нашу метку; кнопка очистки остаётся. */
+  .search-field .input::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  /* `overflow: clip` не создаёт контейнер прокрутки: иначе `position: sticky` у шапки
+     не к чему крепиться. Горизонтальная прокрутка нужна только там, где таблица
+     не помещается: 1090 + 66 (отступы и рамка карточки) = 1156. */
   .table-scroll {
-    overflow-x: auto;
+    overflow: clip;
+  }
+
+  @media (max-width: 1155px) {
+    .table-scroll {
+      overflow-x: auto;
+    }
   }
 
   .journal-table {
     table-layout: fixed;
-    min-width: 1110px;
+    min-width: 1090px;
+  }
+
+  /* Шапка закрепляется под чёрной верхней панелью: 44px — её высота.
+     Свёрнутые границы на sticky-ячейках не рисуются, поэтому линия — через shadow. */
+  .journal-table th {
+    position: sticky;
+    top: 44px;
+    z-index: 1;
+    padding: 12px 16px;
+    background: var(--surface-muted);
+    border-bottom: 0;
+    box-shadow: inset 0 -1px 0 var(--border);
+  }
+
+  .journal-table thead th:first-child {
+    border-top-left-radius: calc(var(--radius-card) - 1px);
+  }
+
+  .journal-table thead th:last-child {
+    border-top-right-radius: calc(var(--radius-card) - 1px);
+  }
+
+  .journal-table tbody tr:last-child td:first-child {
+    border-bottom-left-radius: calc(var(--radius-card) - 1px);
+  }
+
+  .journal-table tbody tr:last-child td:last-child {
+    border-bottom-right-radius: calc(var(--radius-card) - 1px);
+  }
+
+  .journal-table td {
+    padding: 12px 16px;
+    vertical-align: top;
   }
 
   .clamp {
@@ -345,25 +447,65 @@
     border-radius: var(--radius-pill);
     background: var(--surface-muted);
     font-size: 12px;
-    white-space: normal;
-    overflow-wrap: break-word;
-  }
-
-  .pill-home {
-    padding: 2px 10px;
-    border-radius: var(--radius-pill);
-    background: var(--surface-muted);
-    font-size: 12px;
-    font-weight: 600;
+    /* Переносится целый чип, а не название внутри него. */
     white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  .empty-value {
-    color: var(--ink-tertiary);
+  .home-cell {
+    line-height: 1;
+  }
+
+  .glyph-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
   }
 
   .nowrap {
     white-space: nowrap;
+  }
+
+  /* flex — только на внутренней обёртке: `display: flex` на `td` выкидывает
+     ячейку из табличного ряда, и её граница съезжает относительно строки. */
+  .row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  /* Кнопки-действия: 28px, чтобы строка не тянулась за пилюлей. */
+  .btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    transition:
+      background-color 120ms ease,
+      transform 120ms ease;
+  }
+
+  .btn-icon:hover:not(:disabled) {
+    background: var(--surface-muted);
+  }
+
+  .btn-icon:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .btn-icon:focus-visible {
+    outline: none;
+    background: var(--surface-muted);
+    box-shadow:
+      0 0 0 1.5px var(--focus-blue),
+      0 0 0 4px rgba(0, 113, 227, 0.14);
   }
 
   .more-row {

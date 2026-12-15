@@ -1411,7 +1411,11 @@ mod tests {
             "равные метрики разводит азербайджанский алфавит, а не код символа"
         );
 
-        let grades: Vec<&str> = report.grades.iter().map(|item| item.name.as_str()).collect();
+        let grades: Vec<&str> = report
+            .grades
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
         assert_eq!(
             grades,
             vec!["8А", "10А"],
