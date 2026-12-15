@@ -182,6 +182,8 @@ export const en: Record<MessageKey, string> = {
   "reports.emptyMetric": "No values for this metric in the period",
   "reports.staleData": "Could not refresh the data. Showing the previous period.",
   "reports.staleNone": "Data not loaded",
+  "reports.loadingNote": "Loading data…",
+  "reports.staleOtherPeriod": "Showing a report for a different period: {range}. Fix the dates to refresh the report.",
   "reports.retry": "Retry",
   "reports.chartSummary": "Positions: {count}, most of all — {name}, {value}",
   "reports.toggleEntity": "Report entity",

@@ -194,6 +194,8 @@ export const az = {
   "reports.emptyMetric": "Dövr üzrə bu göstərici üzrə dəyər yoxdur",
   "reports.staleData": "Məlumatları yeniləmək alınmadı. Əvvəlki dövr göstərilir.",
   "reports.staleNone": "Məlumatlar yüklənmədi",
+  "reports.loadingNote": "Məlumatlar yüklənir…",
+  "reports.staleOtherPeriod": "Başqa dövr üçün hesabat göstərilir: {range}. Yeniləmək üçün tarixləri düzəldin.",
   "reports.retry": "Yenidən cəhd et",
   "reports.chartSummary": "Mövqe: {count}, ən çoxu — {name}, {value}",
   "reports.toggleEntity": "Hesabat obyekti",

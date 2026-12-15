@@ -28,6 +28,11 @@ function renderModal(overrides: Partial<{ rows: typeof rows }> = {}) {
   return { onClose };
 }
 
+/** В окне две кнопки с именем «Закрыть»: крестик в шапке и кнопка в подвале. */
+function closeButtons(): HTMLElement[] {
+  return screen.getAllByRole("button", { name: "Закрыть" });
+}
+
 afterEach(() => cleanup());
 
 describe("ReportDetailsModal", () => {
@@ -48,6 +53,31 @@ describe("ReportDetailsModal", () => {
     await fireEvent.click(screen.getAllByRole("button", { name: "Закрыть" })[0]);
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("переводит фокус в окно при открытии", () => {
+    renderModal();
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(closeButtons()[0]);
+  });
+
+  it("не выпускает фокус из окна переходом по Tab", async () => {
+    renderModal();
+    const buttons = closeButtons();
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+
+    // Последний элемент → первый.
+    last.focus();
+    await fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(first);
+
+    // Первый элемент → последний по Shift+Tab.
+    first.focus();
+    await fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
   });
 
   it("закрывается клавишей Escape", async () => {

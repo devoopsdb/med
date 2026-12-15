@@ -18,7 +18,18 @@ vi.mock("chart.js", () => {
     }
     destroy() {}
   }
-  return { Chart: FakeChart, registerables: [] };
+  return {
+    Chart: FakeChart,
+    BarController: {},
+    BarElement: {},
+    CategoryScale: {},
+    Filler: {},
+    LineController: {},
+    LineElement: {},
+    LinearScale: {},
+    PointElement: {},
+    Tooltip: {},
+  };
 });
 
 vi.mock("../api", () => ({ getReportData }));
@@ -160,6 +171,120 @@ describe("ReportsView", () => {
       expect(screen.getAllByText("Нет данных за выбранный период")).toHaveLength(6),
     );
     expect(document.querySelectorAll("canvas").length).toBe(0);
+  });
+
+  it("возвращает фокус на кнопку полного списка после закрытия", async () => {
+    await renderReports();
+    const button = screen.getByRole("button", { name: "Показать все: 17" });
+
+    await fireEvent.click(button);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(document.activeElement).not.toBe(button);
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(button);
+    expect(screen.getByRole("button", { name: "Последние 30 дней" })).toBeTruthy();
+  });
+
+  it("не дозапрашивает отчёт после размонтирования", async () => {
+    const { unmount } = render(ReportsView, { props: { visible: true, onExportRange: vi.fn() } });
+    await waitFor(() => expect(document.querySelectorAll("canvas")).toHaveLength(6));
+
+    await fireEvent.click(screen.getByRole("button", { name: "Произвольный период" }));
+    await waitFor(() => expect(getReportData.mock.calls.length).toBe(2));
+
+    // Выбор даты ставит таймер дебаунса; размонтирование обязано его снять.
+    await fireEvent.click(screen.getAllByRole("button", { name: "Выберите дату" })[1]);
+    const calendar = screen.getByRole("dialog", { name: "Выберите дату" });
+    await fireEvent.click(within(calendar).getByRole("button", { name: "Предыдущий месяц" }));
+    await fireEvent.click(within(calendar).getByRole("button", { name: "10" }));
+
+    unmount();
+    const callsAtUnmount = getReportData.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(getReportData.mock.calls.length).toBe(callsAtUnmount);
+  });
+
+  it("помечает показанный период, когда произвольный диапазон некорректен", async () => {
+    const { onExportRange } = await renderReports();
+    const callsBefore = getReportData.mock.calls.length;
+
+    await fireEvent.click(screen.getByRole("button", { name: "Произвольный период" }));
+    await waitFor(() => expect(getReportData.mock.calls.length).toBe(callsBefore + 1));
+    const loadedCustom = getReportData.mock.calls.at(-1)?.[0];
+    const callsAfterLoad = getReportData.mock.calls.length;
+
+    // Дату «по» уводим в прошлое: она становится раньше даты «с».
+    // Будущие даты календарь не даёт выбрать, поэтому правим именно «по».
+    await fireEvent.click(screen.getAllByRole("button", { name: "Выберите дату" })[1]);
+    const calendar = screen.getByRole("dialog", { name: "Выберите дату" });
+    await fireEvent.click(within(calendar).getByRole("button", { name: "Предыдущий месяц" }));
+    await fireEvent.click(within(calendar).getByRole("button", { name: "10" }));
+
+    await waitFor(() => expect(screen.getByText(/Показан отчёт за другой период/)).toBeTruthy(), {
+      timeout: 3000,
+    });
+
+    const banner = screen.getByText(/Показан отчёт за другой период/).closest(".stale-banner") as HTMLElement;
+    expect(within(banner).queryByRole("button", { name: "Повторить" })).toBeNull();
+    expect(screen.getByText("120")).toBeTruthy();
+    expect(getReportData.mock.calls.length).toBe(callsAfterLoad);
+    expect(onExportRange).toHaveBeenLastCalledWith(loadedCustom);
+
+    // Исправляем даты: отчёт перезагружается, пометка уходит.
+    await fireEvent.click(screen.getAllByRole("button", { name: "Выберите дату" })[1]);
+    const reopened = screen.getByRole("dialog", { name: "Выберите дату" });
+    await fireEvent.click(within(reopened).getByRole("button", { name: "16" }));
+
+    await waitFor(() => expect(screen.queryByText(/Показан отчёт за другой период/)).toBeNull(), {
+      timeout: 3000,
+    });
+    expect(getReportData.mock.calls.length).toBe(callsAfterLoad + 1);
+    expect(document.querySelectorAll("canvas")).toHaveLength(6);
+  });
+
+  it("показывает загрузку до первого ответа, а не отсутствие данных", async () => {
+    let resolveFirst: (value: ReportPayload) => void = () => {};
+    getReportData.mockReturnValue(
+      new Promise<ReportPayload>((resolve) => {
+        resolveFirst = resolve;
+      }),
+    );
+
+    render(ReportsView, { props: { visible: true, onExportRange: vi.fn() } });
+
+    await waitFor(() => expect(screen.getAllByText("Данные загружаются…")).toHaveLength(6));
+    expect(screen.queryByText("Нет данных за выбранный период")).toBeNull();
+    expect(document.querySelectorAll("canvas")).toHaveLength(0);
+
+    resolveFirst(payload());
+    await waitFor(() => expect(document.querySelectorAll("canvas")).toHaveLength(6));
+  });
+
+  it("держит показанные диаграммы на экране, пока идёт обновление периода", async () => {
+    await renderReports();
+    expect(document.querySelectorAll("canvas")).toHaveLength(6);
+
+    let resolveSecond: (value: ReportPayload) => void = () => {};
+    getReportData.mockReturnValueOnce(
+      new Promise<ReportPayload>((resolve) => {
+        resolveSecond = resolve;
+      }),
+    );
+
+    await fireEvent.click(screen.getByRole("button", { name: "Последние 7 дней" }));
+
+    expect(document.querySelectorAll("canvas")).toHaveLength(6);
+    expect(screen.getByText("Обновление…")).toBeTruthy();
+    expect(screen.queryByText("Данные загружаются…")).toBeNull();
+    expect(screen.queryByText("Нет данных за выбранный период")).toBeNull();
+
+    resolveSecond(payload({ kpi: { ...payload().kpi, total_quantity: 7 } }));
+    await waitFor(() => expect(screen.queryByText("Обновление…")).toBeNull());
+    expect(document.querySelectorAll("canvas")).toHaveLength(6);
+    expect(screen.getByText("7")).toBeTruthy();
   });
 
   it("при 17 позициях открывает модалку со всеми строками", async () => {
@@ -372,5 +497,62 @@ describe("ReportsView", () => {
     const afterAz = getReportData.mock.calls.length;
     setLocale("ru");
     await waitFor(() => expect(getReportData.mock.calls.length).toBeGreaterThan(afterAz));
+  });
+
+  it("держит порядок равенства метрик при любой выбранной метрике", async () => {
+    // Равные штуки и визиты: порядок определяет только правило бэкенда.
+    getReportData.mockResolvedValue(
+      payload({
+        students: [
+          { student_id: 1, full_name: "Zaur", total_quantity: 5, visit_count: 2 },
+          { student_id: 2, full_name: "Şərəf", total_quantity: 5, visit_count: 2 },
+        ],
+        grades: [
+          { name: "10А", total_quantity: 5, visit_count: 2 },
+          { name: "8А", total_quantity: 5, visit_count: 2 },
+        ],
+      }),
+    );
+
+    await renderReports();
+
+    const labels = () => (chartByLabel("Обращаемость")?.data as { labels: string[] }).labels;
+    const personsCard = () =>
+      within(screen.getByRole("region", { name: "Кто обращается" }) as HTMLElement);
+    expect(labels()).toEqual(["Şərəf", "Zaur"]);
+
+    await fireEvent.click(personsCard().getByRole("button", { name: "Визитов" }));
+    await waitFor(() => expect(labels()).toEqual(["Şərəf", "Zaur"]));
+
+    await fireEvent.click(personsCard().getByRole("button", { name: "Классы" }));
+    await waitFor(() => expect(labels()).toEqual(["8А", "10А"]));
+
+    await fireEvent.click(personsCard().getByRole("button", { name: "Лекарств" }));
+    await waitFor(() => expect(labels()).toEqual(["8А", "10А"]));
+  });
+
+  it("открывает модалку полного списка в том же порядке, что и диаграмма", async () => {
+    getReportData.mockResolvedValue(
+      payload({
+        students: [
+          { student_id: 1, full_name: "Zaur", total_quantity: 5, visit_count: 2 },
+          { student_id: 2, full_name: "Şərəf", total_quantity: 5, visit_count: 2 },
+        ],
+      }),
+    );
+
+    await renderReports();
+    await fireEvent.click(
+      within(screen.getByRole("region", { name: "Кто обращается" }) as HTMLElement).getByRole("button", {
+        name: "Показать все: 2",
+      }),
+    );
+
+    const dialog = screen.getByRole("dialog");
+    const names = within(dialog)
+      .getAllByRole("row")
+      .slice(1, -1)
+      .map((row) => row.querySelectorAll("td")[1]?.textContent);
+    expect(names).toEqual(["Şərəf", "Zaur"]);
   });
 });

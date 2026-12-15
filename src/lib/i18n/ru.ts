@@ -182,6 +182,8 @@ export const ru: Record<MessageKey, string> = {
   "reports.emptyMetric": "За период нет значений по этой метрике",
   "reports.staleData": "Не удалось обновить данные. Показан предыдущий период.",
   "reports.staleNone": "Данные не загружены",
+  "reports.loadingNote": "Данные загружаются…",
+  "reports.staleOtherPeriod": "Показан отчёт за другой период: {range}. Исправьте даты, чтобы обновить отчёт.",
   "reports.retry": "Повторить",
   "reports.chartSummary": "Позиций: {count}, больше всех — {name}, {value}",
   "reports.toggleEntity": "Объект отчёта",
