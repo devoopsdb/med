@@ -95,8 +95,8 @@ describe("DispensingModal", () => {
     expect(onSaved).toHaveBeenCalledWith("create");
   });
 
-  it("не отправляет визит без лекарств", async () => {
-    const { onToast } = renderModal();
+  it("отправляет визит без лекарств", async () => {
+    renderModal();
 
     await fireEvent.input(screen.getByLabelText("ФИО"), {
       target: { value: "Иван Иванов" },
@@ -106,9 +106,32 @@ describe("DispensingModal", () => {
     });
     await fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 
-    expect(screen.getByText("Добавьте хотя бы одно лекарство")).toBeTruthy();
+    await vi.waitFor(() => expect(createCalls()).toHaveLength(1));
+
+    const payload = createCalls()[0][1].input;
+    expect(payload.full_name).toBe("Иван Иванов");
+    expect(payload.medications).toEqual([]);
+  });
+
+  it("не теряет набранное лекарство без количества", async () => {
+    renderModal();
+
+    await fireEvent.input(screen.getByLabelText("ФИО"), {
+      target: { value: "Иван Иванов" },
+    });
+    await fireEvent.input(screen.getByLabelText("Класс"), {
+      target: { value: "7А" },
+    });
+    await fireEvent.input(screen.getByLabelText("Лекарство"), {
+      target: { value: "Анальгин" },
+    });
+    await fireEvent.input(screen.getByLabelText("Количество"), {
+      target: { value: "" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    expect(screen.getByText("Укажите количество лекарства")).toBeTruthy();
     expect(createCalls()).toHaveLength(0);
-    expect(onToast).not.toHaveBeenCalled();
   });
 
   it("берёт количество из правки существующей строки", async () => {

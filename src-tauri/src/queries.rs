@@ -89,10 +89,8 @@ fn prepare_medication_lines(
     lang: Lang,
     lines: &[CreateMedicationLine],
 ) -> Result<Vec<CreateMedicationLine>, String> {
-    if lines.is_empty() {
-        return Err(tr(lang, Key::MedicationRequired).to_string());
-    }
-
+    // Визит без лекарств — обычное дело (помощь оказана, препарат не нужен),
+    // поэтому пустой список допустим: отчёты считают визиты по `dispensings`.
     let mut result: Vec<CreateMedicationLine> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for line in lines {
@@ -592,12 +590,11 @@ pub fn list_students_core(
             r#"
             SELECT s.id, s.full_name,
                    (SELECT COUNT(*)
-                      FROM dispensing_medications dm
-                      JOIN dispensings d ON d.id = dm.dispensing_id
+                      FROM dispensings d
                      WHERE d.student_id = s.id) AS dispensing_count,
                    (SELECT COALESCE(SUM(dm.quantity), 0)
-                      FROM dispensing_medications dm
-                      JOIN dispensings d2 ON d2.id = dm.dispensing_id
+                      FROM dispensings d2
+                      LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d2.id
                      WHERE d2.student_id = s.id) AS total_quantity,
                    s.created_at
             FROM students s
@@ -630,12 +627,11 @@ pub fn student_summary(lang: Lang, conn: &Connection, id: i64) -> Result<Student
         r#"
         SELECT s.id, s.full_name,
                (SELECT COUNT(*)
-                  FROM dispensing_medications dm
-                  JOIN dispensings d ON d.id = dm.dispensing_id
+                  FROM dispensings d
                  WHERE d.student_id = s.id),
                (SELECT COALESCE(SUM(dm.quantity), 0)
-                  FROM dispensing_medications dm
-                  JOIN dispensings d2 ON d2.id = dm.dispensing_id
+                  FROM dispensings d2
+                  LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d2.id
                  WHERE d2.student_id = s.id),
                s.created_at
         FROM students s
@@ -1509,11 +1505,16 @@ mod tests {
         }
     }
 
+    /// Помощь оказали, препарат не понадобился — такой визит допустим и без
+    /// лекарств: отчёты считают его по `dispensings`.
     #[test]
-    fn visit_requires_at_least_one_medication() {
+    fn visit_without_medications_is_allowed() {
         let mut conn = open_memory();
-        let error = create_dispensing_core(Lang::Az, &mut conn, &visit_input(vec![])).unwrap_err();
-        assert!(error.contains("Ən azı bir dərman"), "{error}");
+        let record = create_dispensing_core(Lang::Az, &mut conn, &visit_input(vec![])).unwrap();
+        assert!(record.medications.is_empty());
+        assert_eq!(record.total_quantity, 0);
+        assert_eq!(record.full_name, "Иван Иванов");
+        assert_eq!(record.grade_name, "7А");
     }
 
     #[test]

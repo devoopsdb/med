@@ -97,7 +97,7 @@ export const ru: Record<MessageKey, string> = {
   "form.updated": "Изменения сохранены",
   "form.errName": "Укажите ФИО",
   "form.errGrade": "Укажите класс",
-  "form.errMedications": "Добавьте хотя бы одно лекарство",
+  "form.errMedications": "Укажите количество лекарства",
   "form.errTemperatureNumber": "Температура должна быть числом",
   "form.errTemperatureRange": "Температура должна быть в диапазоне {min}–{max} °C",
   "form.dateAria": "Дата выдачи",

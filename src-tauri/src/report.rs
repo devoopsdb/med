@@ -86,8 +86,8 @@ fn query_kpi(lang: Lang, conn: &Connection, bounds: &Bounds) -> Result<Kpi, Stri
                 COUNT(DISTINCT dm.medication_id),
                 COUNT(DISTINCT CASE WHEN d.sent_home = 1 THEN d.id END),
                 COUNT(DISTINCT CASE WHEN d.temperature >= ?3 THEN d.id END)
-         FROM dispensing_medications dm
-         JOIN dispensings d ON d.id = dm.dispensing_id {RANGE_WHERE}"
+         FROM dispensings d
+         LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d.id {RANGE_WHERE}"
     );
     conn.query_row(
         &sql,
@@ -160,8 +160,8 @@ fn query_students(
         SELECT s.id, s.full_name,
                COALESCE(SUM(dm.quantity), 0) AS total_quantity,
                COUNT(DISTINCT d.id) AS cnt
-        FROM dispensing_medications dm
-        JOIN dispensings d ON d.id = dm.dispensing_id
+        FROM dispensings d
+        LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d.id
         JOIN students s ON s.id = d.student_id
         {RANGE_WHERE}
         GROUP BY s.id
@@ -202,8 +202,8 @@ fn query_grades(
         r#"
         SELECT gr.name, COALESCE(SUM(dm.quantity), 0) AS total_quantity,
                COUNT(DISTINCT d.id) AS cnt
-        FROM dispensing_medications dm
-        JOIN dispensings d ON d.id = dm.dispensing_id
+        FROM dispensings d
+        LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d.id
         JOIN grades gr ON gr.id = d.grade_id
         {RANGE_WHERE}
         GROUP BY gr.id
@@ -249,8 +249,8 @@ fn query_diagnoses(
         SELECT COALESCE(dg.name, '{missing}') AS name,
                COALESCE(SUM(dm.quantity), 0) AS total_quantity,
                COUNT(DISTINCT d.id) AS cnt
-        FROM dispensing_medications dm
-        JOIN dispensings d ON d.id = dm.dispensing_id
+        FROM dispensings d
+        LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d.id
         LEFT JOIN diagnoses dg ON dg.id = d.diagnosis_id
         {RANGE_WHERE}
         GROUP BY dg.id
@@ -386,8 +386,8 @@ fn query_dynamics(
                 COALESCE(SUM(dm.quantity), 0),
                 COUNT(DISTINCT d.id),
                 COUNT(DISTINCT CASE WHEN d.sent_home = 1 THEN d.id END)
-         FROM dispensing_medications dm
-         JOIN dispensings d ON d.id = dm.dispensing_id {RANGE_WHERE}
+         FROM dispensings d
+         LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d.id {RANGE_WHERE}
          GROUP BY day_key"
     );
     let mut stmt = conn
@@ -495,8 +495,8 @@ fn query_weekday(
     let sql = format!(
         "SELECT CAST(strftime('%w', d.issued_at) AS INTEGER) AS weekday,
                 COALESCE(SUM(dm.quantity), 0), COUNT(DISTINCT d.id)
-         FROM dispensing_medications dm
-         JOIN dispensings d ON d.id = dm.dispensing_id {RANGE_WHERE}
+         FROM dispensings d
+         LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d.id {RANGE_WHERE}
          GROUP BY weekday"
     );
     let mut stmt = conn
@@ -550,8 +550,8 @@ fn query_hour(lang: Lang, conn: &Connection, bounds: &Bounds) -> Result<Vec<Hour
     let sql = format!(
         "SELECT strftime('%H', d.issued_at) AS hour_key,
                 COALESCE(SUM(dm.quantity), 0), COUNT(DISTINCT d.id)
-         FROM dispensing_medications dm
-         JOIN dispensings d ON d.id = dm.dispensing_id {RANGE_WHERE}
+         FROM dispensings d
+         LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d.id {RANGE_WHERE}
          GROUP BY hour_key"
     );
     let mut stmt = conn
@@ -647,7 +647,8 @@ pub fn journal_for_range(
 ) -> Result<Vec<JournalRow>, String> {
     let sql = format!(
         r#"
-        SELECT d.issued_at, s.full_name, m.name AS medication_name, dm.quantity,
+        SELECT d.issued_at, s.full_name, COALESCE(m.name, '') AS medication_name,
+               COALESCE(dm.quantity, 0) AS quantity,
                gr.name AS grade_name, d.temperature, d.sent_home,
                dg.name AS diagnosis_name,
                COALESCE((
@@ -660,10 +661,10 @@ pub fn journal_for_range(
                        ORDER BY fa.name
                    )
                ), '') AS first_aid
-        FROM dispensing_medications dm
-        JOIN dispensings d ON d.id = dm.dispensing_id
+        FROM dispensings d
+        LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d.id
         JOIN students s ON s.id = d.student_id
-        JOIN medications m ON m.id = dm.medication_id
+        LEFT JOIN medications m ON m.id = dm.medication_id
         JOIN grades gr ON gr.id = d.grade_id
         LEFT JOIN diagnoses dg ON dg.id = d.diagnosis_id
         {RANGE_WHERE}
@@ -1246,5 +1247,99 @@ mod tests {
         assert_eq!(report.students.len(), 15);
         assert_eq!(report.medications.len(), 15);
         assert_eq!(report.students[0].total_quantity, 15);
+    }
+
+    /// Визит без лекарств — это обычный визит: помощь оказана, препарат не
+    /// понадобился. Он обязан попадать во все срезы отчёта, иначе KPI,
+    /// динамика и разбивка по классам разойдутся с графиком первой помощи.
+    #[test]
+    fn visit_without_medications_counts_in_every_section() {
+        let mut conn = open_memory();
+        seed(
+            &mut conn,
+            "Иван Иванов",
+            "Анальгин",
+            2,
+            "2026-12-10T09:15:00",
+        );
+        create_dispensing_core(
+            Lang::Az,
+            &mut conn,
+            &CreateDispensingInput {
+                full_name: "Пётр Петров".to_string(),
+                medications: Vec::new(),
+                issued_at: "2026-12-10T11:40:00".to_string(),
+                grade: "7А".to_string(),
+                diagnosis: Some("Носовое кровотечение".to_string()),
+                first_aid: vec!["Тампон".to_string()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let report =
+            get_report_data_core(Lang::Az, &conn, &custom("2026-12-10", "2026-12-10")).unwrap();
+
+        assert_eq!(
+            report.kpi.visit_count, 2,
+            "KPI должен видеть визит без лекарств"
+        );
+        assert_eq!(report.kpi.unique_students, 2);
+        assert_eq!(report.kpi.unique_medications, 1);
+        assert_eq!(
+            report.kpi.total_quantity, 2,
+            "единицы считаются только по выданному"
+        );
+
+        assert_eq!(report.dynamics_granularity, "day");
+        assert_eq!(report.dynamics.len(), 1);
+        assert_eq!(report.dynamics[0].key, "2026-12-10");
+        assert_eq!(report.dynamics[0].visit_count, 2);
+        assert_eq!(report.dynamics[0].total_quantity, 2);
+        assert_eq!(report.dynamics[0].sent_home_count, 0);
+
+        let weekday: i64 = report
+            .weekday_activity
+            .iter()
+            .map(|point| point.visit_count)
+            .sum();
+        assert_eq!(weekday, 2, "активность по будням должна видеть оба визита");
+        let hours: i64 = report
+            .hour_activity
+            .iter()
+            .map(|point| point.visit_count)
+            .sum();
+        assert_eq!(hours, 2, "активность по часам должна видеть оба визита");
+
+        assert_eq!(report.grades.len(), 1);
+        assert_eq!(
+            report.grades[0].visit_count, 2,
+            "класс один — оба визита в нём"
+        );
+        assert_eq!(report.grades[0].total_quantity, 2);
+
+        assert_eq!(
+            report.students.len(),
+            2,
+            "второй ученик без лекарств не теряется"
+        );
+        let petrov = report
+            .students
+            .iter()
+            .find(|item| item.full_name == "Пётр Петров")
+            .expect("ученик без лекарств должен быть в списке");
+        assert_eq!(petrov.visit_count, 1);
+        assert_eq!(petrov.total_quantity, 0);
+
+        let diagnoses: i64 = report.diagnoses.iter().map(|item| item.visit_count).sum();
+        assert_eq!(diagnoses, 2, "диагноз визита без лекарств должен считаться");
+
+        assert_eq!(report.first_aid.len(), 1);
+        assert_eq!(report.first_aid[0].visit_count, 1);
+        assert_eq!(
+            bucket(&report, "none").visit_count,
+            2,
+            "температура не мерилась"
+        );
     }
 }
