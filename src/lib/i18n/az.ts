@@ -89,7 +89,7 @@ export const az = {
   "journal.loadMore": "Daha göstər",
   "journal.deleted": "Qeyd silindi",
   "journal.deleteTitle": "Qeydi silmək?",
-  "journal.deleteBody": "{date}. Lüğətlər dəyişməz qalacaq.",
+  "journal.deleteBody": "{date}.",
 
   // Форма выдачи
   "form.titleNew": "Yeni qeydiyyat",

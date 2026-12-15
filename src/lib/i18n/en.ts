@@ -80,7 +80,7 @@ export const en: Record<MessageKey, string> = {
   "journal.loadMore": "Show more",
   "journal.deleted": "Record deleted",
   "journal.deleteTitle": "Delete the record?",
-  "journal.deleteBody": "{date}. The dictionaries stay unchanged.",
+  "journal.deleteBody": "{date}.",
 
   "form.titleNew": "New dispensing",
   "form.titleEdit": "Edit dispensing",

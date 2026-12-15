@@ -80,7 +80,7 @@ export const ru: Record<MessageKey, string> = {
   "journal.loadMore": "Показать ещё",
   "journal.deleted": "Запись удалена",
   "journal.deleteTitle": "Удалить запись?",
-  "journal.deleteBody": "{date}. Справочники останутся без изменений.",
+  "journal.deleteBody": "{date}.",
 
   "form.titleNew": "Новая выдача",
   "form.titleEdit": "Редактирование выдачи",
