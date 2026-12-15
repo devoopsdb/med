@@ -9,8 +9,12 @@
   } from "../i18n/index.svelte";
 
   interface Props {
-    /** Вызывается после смены языка: сохранение выбора — забота вызывающего. */
-    onChange?: (locale: Locale) => void;
+    /**
+     * Вызывается до смены языка: сохранение выбора — забота вызывающего.
+     * Ждём его намеренно: подписи корзин, дней недели и категории «не указан»
+     * приходят с бэкенда, и перезапрос должен видеть уже новый язык.
+     */
+    onChange?: (locale: Locale) => void | Promise<void>;
   }
 
   let { onChange }: Props = $props();
@@ -28,16 +32,16 @@
   let current = $derived(getLocale());
   let buttons: HTMLButtonElement[] = $state([]);
 
-  function select(locale: Locale) {
+  async function select(locale: Locale) {
+    await onChange?.(locale);
     setLocale(locale);
-    onChange?.(locale);
   }
 
   /** Стрелки переводят выбор на соседний язык и переносят фокус. */
   function move(step: number) {
     const index = LOCALES.indexOf(current);
     const next = (index + step + LOCALES.length) % LOCALES.length;
-    select(LOCALES[next]);
+    void select(LOCALES[next]);
     buttons[next]?.focus();
   }
 
@@ -62,7 +66,7 @@
       aria-checked={locale === current}
       aria-label={t(NAMES[locale])}
       bind:this={buttons[index]}
-      onclick={() => select(locale)}
+      onclick={() => void select(locale)}
       onkeydown={onKeydown}
     >
       {CODES[locale]}

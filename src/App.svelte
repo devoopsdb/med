@@ -41,7 +41,11 @@
     }, 4200);
   }
 
-  /** Выбор языка сохраняется сразу; сбой записи показывается, но не блокирует UI. */
+  /**
+   * Сначала сохраняем язык на бэкенде и только потом меняем локаль: страница
+   * перезапрашивает отчёт сразу после смены и должна получить подписи уже на
+   * новом языке. Сбой записи показывается, но не блокирует интерфейс.
+   */
   async function persistLocale(locale: "az" | "ru" | "en") {
     try {
       await setLanguage(locale);
@@ -108,7 +112,7 @@
       </div>
       <div class="nav-end">
         <AppVersion />
-        <LanguageSwitcher onChange={(locale) => void persistLocale(locale)} />
+        <LanguageSwitcher onChange={(locale) => persistLocale(locale)} />
       </div>
     </div>
   </nav>
