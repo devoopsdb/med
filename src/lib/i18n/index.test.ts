@@ -3,6 +3,7 @@ import { az } from "./az";
 import { ru } from "./ru";
 import { en } from "./en";
 import {
+  formatAge,
   formatNumber,
   formatTemperature,
   getLocale,
@@ -72,6 +73,40 @@ describe("i18n", () => {
 
     setLocale("az");
     expect(formatTemperature(36.6)).toBe("36,6");
+  });
+
+  it("склоняет возраст по-русски", () => {
+    setLocale("ru");
+    expect(formatAge("2025-05-10", new Date(2026, 4, 10))).toBe("1 год");
+    expect(formatAge("2024-05-10", new Date(2026, 4, 10))).toBe("2 года");
+    expect(formatAge("2021-05-10", new Date(2026, 4, 10))).toBe("5 лет");
+    expect(formatAge("2015-05-10", new Date(2026, 4, 10))).toBe("11 лет");
+    expect(formatAge("2005-05-10", new Date(2026, 4, 10))).toBe("21 год");
+  });
+
+  it("склоняет возраст по-английски и по-азербайджански", () => {
+    setLocale("en");
+    expect(formatAge("2025-05-10", new Date(2026, 4, 10))).toBe("1 year");
+    expect(formatAge("2021-05-10", new Date(2026, 4, 10))).toBe("5 years");
+
+    setLocale("az");
+    expect(formatAge("2025-05-10", new Date(2026, 4, 10))).toBe("1 yaş");
+    expect(formatAge("2021-05-10", new Date(2026, 4, 10))).toBe("5 yaş");
+  });
+
+  it("считает полные годы с учётом дня рождения и 29 февраля", () => {
+    setLocale("ru");
+    expect(formatAge("2020-05-10", new Date(2026, 4, 9))).toBe("5 лет");
+    expect(formatAge("2020-05-10", new Date(2026, 4, 10))).toBe("6 лет");
+    expect(formatAge("2020-02-29", new Date(2024, 1, 29))).toBe("4 года");
+    expect(formatAge("2020-02-29", new Date(2025, 1, 28))).toBe("4 года");
+    expect(formatAge("2020-02-29", new Date(2025, 2, 1))).toBe("5 лет");
+  });
+
+  it("не выводит возраст без даты рождения", () => {
+    setLocale("ru");
+    expect(formatAge(null, new Date(2026, 4, 10))).toBe("");
+    expect(formatAge("", new Date(2026, 4, 10))).toBe("");
   });
 
   it("все три словаря содержат полный набор ключей", () => {

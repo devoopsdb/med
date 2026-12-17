@@ -133,6 +133,14 @@ messages! {
         "Dövrün tarixi düzgün deyil",
         "Некорректная дата периода",
         "Invalid period date";
+    BirthDateInvalid =>
+        "Doğum tarixi düzgün deyil",
+        "Некорректная дата рождения",
+        "Invalid date of birth";
+    BirthDateFuture =>
+        "Doğum tarixi gələcəkdə ola bilməz",
+        "Дата рождения не может быть в будущем",
+        "Date of birth cannot be in the future";
 
     // --- Ненайденные записи и дубли ---------------------------------------
     RecordNotFound =>
@@ -175,6 +183,14 @@ messages! {
         "Bu dəyər artıq ilk yardım lüğətində mövcuddur",
         "Такое значение уже существует в справочнике первой помощи",
         "This value already exists in the first aid dictionary";
+    ValueExistsIllness =>
+        "Bu dəyər artıq xəstəliklər lüğətində mövcuddur",
+        "Такое значение уже существует в справочнике болезней",
+        "This value already exists in the illnesses dictionary";
+    ValueExistsAllergy =>
+        "Bu dəyər artıq allergiyalar lüğətində mövcuddur",
+        "Такое значение уже существует в справочнике аллергий",
+        "This value already exists in the allergies dictionary";
     StudentInUse =>
         "Şagirdi silmək mümkün deyil: verilmə jurnalında əlaqəli qeydlər var",
         "Невозможно удалить ученика: есть связанные записи в журнале выдач",
@@ -184,9 +200,9 @@ messages! {
         "Невозможно удалить лекарство: есть связанные записи в журнале выдач",
         "Cannot delete the medication: related dispensing records exist";
     ValueInUse =>
-        "Dəyəri silmək mümkün deyil: o, verilmə jurnalında istifadə olunur",
-        "Невозможно удалить значение: оно используется в журнале выдач",
-        "Cannot delete the value: it is used in the dispensing log";
+        "Dəyəri silmək mümkün deyil: o, istifadə olunur",
+        "Невозможно удалить значение: оно используется",
+        "Cannot delete the value: it is in use";
 
     // --- Доступ к базе и файлам -------------------------------------------
     DbLock =>
@@ -277,6 +293,10 @@ messages! {
         "Şagirdi lüğətdə tapmaq alınmadı: {}",
         "Не удалось найти ученика в справочнике: {}",
         "Could not find the student in the dictionary: {}";
+    ErrSaveStudentCard =>
+        "Şagird kartını yadda saxlamaq alınmadı: {}",
+        "Не удалось сохранить карточку ученика: {}",
+        "Could not save the student card: {}";
     ErrFindMedication =>
         "Dərmanı lüğətdə tapmaq alınmadı: {}",
         "Не удалось найти лекарство в справочнике: {}",
@@ -341,6 +361,10 @@ messages! {
         "Şagirdi oxumaq alınmadı: {}",
         "Не удалось прочитать ученика: {}",
         "Could not read the student: {}";
+    ErrReadStudentCard =>
+        "Şagird kartını oxumaq alınmadı: {}",
+        "Не удалось прочитать карточку ученика: {}",
+        "Could not read the student card: {}";
     ErrCheckUnique =>
         "Unikallığı yoxlamaq alınmadı: {}",
         "Не удалось проверить уникальность: {}",

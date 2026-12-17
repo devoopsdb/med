@@ -2,6 +2,7 @@
   // oxlint-disable no-unused-vars -- identifiers are used from Svelte markup
   import { save } from "@tauri-apps/plugin-dialog";
   import DispensingView from "./lib/views/DispensingView.svelte";
+  import MedicalCardView from "./lib/views/MedicalCardView.svelte";
   import ReportsView from "./lib/views/ReportsView.svelte";
   import DictionariesView from "./lib/views/DictionariesView.svelte";
   import LanguageSwitcher from "./lib/components/LanguageSwitcher.svelte";
@@ -11,11 +12,12 @@
   import { toLocalDateIso } from "./lib/dates";
   import { t } from "./lib/i18n/index.svelte";
 
-  type Tab = "dispensing" | "reports" | "dictionaries";
+  type Tab = "dispensing" | "medical-card" | "reports" | "dictionaries";
   type ToastKind = "success" | "error";
 
   const tabs = $derived<Array<{ id: Tab; label: string }>>([
     { id: "dispensing", label: t("nav.dispensing") },
+    { id: "medical-card", label: t("nav.medicalCard") },
     { id: "reports", label: t("nav.reports") },
     { id: "dictionaries", label: t("nav.dictionaries") },
   ]);
@@ -123,6 +125,9 @@
   <main class="content">
     <div class="tab-panel" hidden={activeTab !== "dispensing"}>
       <DispensingView visible={activeTab === "dispensing"} onToast={showToast} />
+    </div>
+    <div class="tab-panel" hidden={activeTab !== "medical-card"}>
+      <MedicalCardView visible={activeTab === "medical-card"} onToast={showToast} />
     </div>
     <div class="tab-panel" hidden={activeTab !== "reports"}>
       <ReportsView

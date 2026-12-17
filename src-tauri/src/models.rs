@@ -58,9 +58,37 @@ pub struct DispensingFilter {
     #[serde(default)]
     pub sent_home: Option<bool>,
     #[serde(default)]
+    pub student_id: Option<i64>,
+    #[serde(default)]
     pub limit: Option<i64>,
     #[serde(default)]
     pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SaveStudentCardInput {
+    pub full_name: String,
+    #[serde(default)]
+    pub birth_date: Option<String>,
+    #[serde(default)]
+    pub grade: String,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub illnesses: Vec<String>,
+    #[serde(default)]
+    pub allergies: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct StudentCard {
+    pub student_id: i64,
+    pub full_name: String,
+    pub birth_date: Option<String>,
+    pub grade_name: Option<String>,
+    pub comment: Option<String>,
+    pub illnesses: Vec<String>,
+    pub allergies: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -225,6 +253,8 @@ pub enum DictKind {
     Note,
     Grade,
     FirstAid,
+    Illness,
+    Allergy,
 }
 
 impl DictKind {
@@ -234,6 +264,8 @@ impl DictKind {
             DictKind::Note => "notes",
             DictKind::Grade => "grades",
             DictKind::FirstAid => "first_aid_actions",
+            DictKind::Illness => "illnesses",
+            DictKind::Allergy => "allergies",
         }
     }
 }

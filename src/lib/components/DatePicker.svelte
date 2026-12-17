@@ -10,9 +10,11 @@
     invalid?: boolean;
     ariaLabel: string;
     onSelect: (value: string) => void;
+    /** Сырой текст поля: позволяет форме показать ошибку неполной или несуществующей даты. */
+    onRawInput?: (raw: string) => void;
   }
 
-  let { id, value, invalid = false, ariaLabel, onSelect }: Props = $props();
+  let { id, value, invalid = false, ariaLabel, onSelect, onRawInput }: Props = $props();
 
   const pad2 = (n: number) => String(n).padStart(2, "0");
 
@@ -78,6 +80,7 @@
 
   function choose(iso: string) {
     if (iso > todayIso()) return;
+    onRawInput?.(formatDisplayDate(iso));
     onSelect(iso);
     draft = formatDisplayDate(iso);
     open = false;
@@ -86,6 +89,7 @@
   function onInput(event: Event) {
     draft = (event.currentTarget as HTMLInputElement).value;
     const iso = parseDisplayDate(draft);
+    onRawInput?.(draft);
     if (iso) onSelect(iso);
   }
 

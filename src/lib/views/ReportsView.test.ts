@@ -216,12 +216,14 @@ describe("ReportsView", () => {
     const loadedCustom = getReportData.mock.calls.at(-1)?.[0];
     const callsAfterLoad = getReportData.mock.calls.length;
 
-    // Дату «по» уводим в прошлое: она становится раньше даты «с».
-    // Будущие даты календарь не даёт выбрать, поэтому правим именно «по».
+    // Дату «по» уводим на два месяца назад: она становится раньше даты «с»
+    // при любой текущей дате. Будущие даты календарь не даёт выбрать,
+    // поэтому правим именно «по».
     await fireEvent.click(screen.getAllByRole("button", { name: "Выберите дату" })[1]);
     const calendar = screen.getByRole("dialog", { name: "Выберите дату" });
     await fireEvent.click(within(calendar).getByRole("button", { name: "Предыдущий месяц" }));
-    await fireEvent.click(within(calendar).getByRole("button", { name: "10" }));
+    await fireEvent.click(within(calendar).getByRole("button", { name: "Предыдущий месяц" }));
+    await fireEvent.click(within(calendar).getByRole("button", { name: "1" }));
 
     await waitFor(() => expect(screen.getByText(/Показан отчёт за другой период/)).toBeTruthy(), {
       timeout: 3000,
@@ -233,10 +235,15 @@ describe("ReportsView", () => {
     expect(getReportData.mock.calls.length).toBe(callsAfterLoad);
     expect(onExportRange).toHaveBeenLastCalledWith(loadedCustom);
 
-    // Исправляем даты: отчёт перезагружается, пометка уходит.
+    // Исправляем даты: выбираем сегодняшний день в текущем месяце — он всегда
+    // не раньше даты «с» (29 дней назад).
     await fireEvent.click(screen.getAllByRole("button", { name: "Выберите дату" })[1]);
     const reopened = screen.getByRole("dialog", { name: "Выберите дату" });
-    await fireEvent.click(within(reopened).getByRole("button", { name: "16" }));
+    await fireEvent.click(within(reopened).getByRole("button", { name: "Следующий месяц" }));
+    await fireEvent.click(within(reopened).getByRole("button", { name: "Следующий месяц" }));
+    await fireEvent.click(
+      within(reopened).getByRole("button", { name: String(new Date().getDate()) }),
+    );
 
     await waitFor(() => expect(screen.queryByText(/Показан отчёт за другой период/)).toBeNull(), {
       timeout: 3000,

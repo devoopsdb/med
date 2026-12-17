@@ -146,6 +146,37 @@ pub fn delete_student(state: State<'_, AppState>, id: i64) -> Result<(), String>
 }
 
 #[tauri::command]
+pub fn create_student(
+    state: State<'_, AppState>,
+    input: SaveStudentCardInput,
+) -> Result<StudentCard, String> {
+    with_db_mut(&state, |conn, lang| {
+        queries::create_student_core(lang, conn, &input)
+    })
+}
+
+#[tauri::command]
+pub fn get_student_card(
+    state: State<'_, AppState>,
+    student_id: i64,
+) -> Result<StudentCard, String> {
+    with_db(&state, |conn, lang| {
+        queries::student_card_core(lang, conn, student_id)
+    })
+}
+
+#[tauri::command]
+pub fn update_student_card(
+    state: State<'_, AppState>,
+    student_id: i64,
+    input: SaveStudentCardInput,
+) -> Result<StudentCard, String> {
+    with_db_mut(&state, |conn, lang| {
+        queries::update_student_card_core(lang, conn, student_id, &input)
+    })
+}
+
+#[tauri::command]
 pub fn list_medications(
     state: State<'_, AppState>,
     search: Option<String>,
