@@ -271,6 +271,8 @@ export const en: Record<MessageKey, string> = {
   "calendar.prev": "Previous month",
   "calendar.next": "Next month",
   "calendar.pick": "Pick a date",
+  "calendar.monthSelect": "Month",
+  "calendar.yearSelect": "Year",
   "calendar.weekdayMon": "Mon",
   "calendar.weekdayTue": "Tue",
   "calendar.weekdayWed": "Wed",

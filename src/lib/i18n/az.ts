@@ -285,6 +285,8 @@ export const az = {
   "calendar.prev": "Əvvəlki ay",
   "calendar.next": "Növbəti ay",
   "calendar.pick": "Tarix seçin",
+  "calendar.monthSelect": "Ay",
+  "calendar.yearSelect": "İl",
   "calendar.weekdayMon": "B.e.",
   "calendar.weekdayTue": "Ç.a.",
   "calendar.weekdayWed": "Ç.",

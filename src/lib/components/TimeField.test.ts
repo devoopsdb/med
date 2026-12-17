@@ -26,8 +26,9 @@ describe("TimeField", () => {
 
   it("открывает списки часов и минут на языке интерфейса", async () => {
     mount();
-    await openPicker();
+    const dialog = await openPicker();
 
+    expect(dialog.style.position).toBe("fixed");
     const hours = screen.getByRole("list", { name: "Часы" });
     const minutes = screen.getByRole("list", { name: "Минуты" });
     expect(within(hours).getAllByRole("button")).toHaveLength(24);

@@ -25,17 +25,77 @@ describe("DatePicker", () => {
 
     const dialog = screen.getByRole("dialog");
     expect(dialog).toBeTruthy();
-    // Месяц и дни недели приходят из Intl на языке интерфейса.
+    expect(dialog.style.position).toBe("fixed");
+    // Месяц и дни недели приходят из словаря на языке интерфейса.
     expect(/[А-Яа-яЁё]/.test(dialog.textContent ?? "")).toBe(true);
-    expect(screen.getByText(/2026/)).toBeTruthy();
+    expect(
+      (screen.getByRole("combobox", { name: "Месяц" }) as HTMLSelectElement).value,
+    ).toBe("2");
+    expect(
+      (screen.getByRole("combobox", { name: "Год" }) as HTMLSelectElement).value,
+    ).toBe("2026");
   });
 
   it("переключает месяц стрелками", async () => {
-    mount();
+    const onSelect = mount();
     await fireEvent.click(screen.getByRole("button", { name: "Выберите дату" }));
     await fireEvent.click(screen.getByRole("button", { name: "Предыдущий месяц" }));
 
-    expect(screen.getByText(/феврал/i)).toBeTruthy();
+    expect(
+      (screen.getByRole("combobox", { name: "Месяц" }) as HTMLSelectElement).value,
+    ).toBe("1");
+    await fireEvent.click(screen.getByRole("button", { name: "15" }));
+    expect(onSelect).toHaveBeenCalledWith("2026-02-15");
+  });
+
+  it("позволяет перейти на прошлый год отдельным выбором", async () => {
+    const onSelect = mount("2026-12-14");
+    await fireEvent.click(screen.getByRole("button", { name: "Выберите дату" }));
+
+    const year = screen.getByRole("combobox", { name: "Год" }) as HTMLSelectElement;
+    await fireEvent.change(year, { target: { value: "2025" } });
+
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(year.value).toBe("2025");
+    await fireEvent.click(screen.getByRole("button", { name: "15" }));
+    expect(onSelect).toHaveBeenCalledWith("2025-12-15");
+  });
+
+  it("позволяет выбрать месяц напрямую", async () => {
+    const onSelect = mount("2026-03-10");
+    await fireEvent.click(screen.getByRole("button", { name: "Выберите дату" }));
+
+    const month = screen.getByRole("combobox", { name: "Месяц" }) as HTMLSelectElement;
+    await fireEvent.change(month, { target: { value: "1" } });
+
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(month.value).toBe("1");
+    await fireEvent.click(screen.getByRole("button", { name: "15" }));
+    expect(onSelect).toHaveBeenCalledWith("2026-02-15");
+  });
+
+  it("стрелка в январе открывает декабрь предыдущего года", async () => {
+    const onSelect = mount("2026-01-10");
+    await fireEvent.click(screen.getByRole("button", { name: "Выберите дату" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Предыдущий месяц" }));
+    await fireEvent.click(screen.getByRole("button", { name: "15" }));
+
+    expect(onSelect).toHaveBeenCalledWith("2025-12-15");
+  });
+
+  it("показывает азербайджанские названия месяцев в списке выбора", async () => {
+    setLocale("az");
+    mount("2026-12-14");
+    await fireEvent.click(screen.getByRole("button", { name: "Tarix seçin" }));
+
+    const month = screen.getByRole("combobox", { name: "Ay" }) as HTMLSelectElement;
+    const labels = Array.from(month.options).map((option) =>
+      (option.textContent ?? "").toLowerCase(),
+    );
+    expect(labels).toContain("yanvar");
+    expect(labels).toContain("dekabr");
+    expect(labels).not.toContain("january");
+    expect(labels).not.toContain("december");
   });
 
   it("выбирает день и закрывает календарь", async () => {
@@ -81,6 +141,8 @@ describe("DatePicker", () => {
     const dialog = screen.getByRole("dialog");
     expect(/[А-Яа-яЁё]/.test(dialog.textContent ?? "")).toBe(false);
     expect(/[A-Za-z]/.test(dialog.textContent ?? "")).toBe(true);
+    expect(screen.getByRole("combobox", { name: "Month" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Year" })).toBeTruthy();
   });
 
   it("показывает дни недели и месяц по-азербайджански, а не по-английски", async () => {
@@ -93,7 +155,10 @@ describe("DatePicker", () => {
     const text = screen.getByRole("dialog").textContent ?? "";
     expect(text).toContain("B.e.");
     expect(text).toContain("Ç.a.");
-    expect(text).toContain("Dekabr 2026");
+    const month = screen.getByRole("combobox", { name: "Ay" }) as HTMLSelectElement;
+    expect(month.selectedOptions[0].textContent).toBe("Dekabr");
+    const year = screen.getByRole("combobox", { name: "İl" }) as HTMLSelectElement;
+    expect(year.value).toBe("2026");
     expect(text).not.toMatch(/Mon|Tue|Wed|December|M12/);
   });
 });

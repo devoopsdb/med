@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { maskTimeDigits, parseTimeHm } from "../dates";
+  import { floating } from "../floating";
   import { t } from "../i18n/index.svelte";
 
   interface Props {
@@ -126,6 +127,7 @@
       role="dialog"
       aria-label={t("time.pick")}
       bind:this={picker}
+      use:floating={{ anchor: root, gap: 8 }}
     >
       <ul class="column" aria-label={t("time.hours")}>
         {#each HOURS as hour (hour)}
@@ -205,13 +207,13 @@
   }
 
   .picker {
-    position: absolute;
-    top: calc(100% + 8px);
-    left: 0;
+    position: fixed;
     z-index: 40;
     display: flex;
     gap: 4px;
     width: 168px;
+    max-height: 100vh;
+    overflow-y: auto;
     padding: 8px;
     background: var(--white);
     border: 1px solid var(--border);

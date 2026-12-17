@@ -329,4 +329,30 @@ describe("DispensingModal", () => {
     expect(time.value).toBe("09:15");
     expect(screen.getByRole("dialog").textContent ?? "").not.toMatch(/AM|PM/);
   });
+
+  it("показывает и выбирает подсказки поля «Примечание» в модальном окне", async () => {
+    invoke.mockImplementation(async (command: string, args?: { kind?: string; query?: string }) => {
+      if (command === "search_dictionary" && args?.kind === "note" && args.query) {
+        return ["Sinif rəhbəri məlumatlandırılıb", "Valideyn gəlib aparıb"];
+      }
+      if (command === "search_dictionary") return [];
+      if (command === "search_students" || command === "search_medications") return [];
+      return null;
+    });
+    renderModal();
+
+    const note = screen.getByLabelText("Примечание") as HTMLInputElement;
+    note.focus();
+    await fireEvent.input(note, { target: { value: "Sinif" } });
+
+    const listbox = await screen.findByRole("listbox");
+    expect(listbox.style.position).toBe("fixed");
+    const option = within(listbox).getByRole("option", {
+      name: "Sinif rəhbəri məlumatlandırılıb",
+    });
+    await fireEvent.mouseDown(option);
+
+    expect(note.value).toBe("Sinif rəhbəri məlumatlandırılıb");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
 });

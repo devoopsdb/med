@@ -271,6 +271,8 @@ export const ru: Record<MessageKey, string> = {
   "calendar.prev": "Предыдущий месяц",
   "calendar.next": "Следующий месяц",
   "calendar.pick": "Выберите дату",
+  "calendar.monthSelect": "Месяц",
+  "calendar.yearSelect": "Год",
   "calendar.weekdayMon": "Пн",
   "calendar.weekdayTue": "Вт",
   "calendar.weekdayWed": "Ср",
