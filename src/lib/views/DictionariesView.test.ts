@@ -70,16 +70,19 @@ beforeEach(() => {
 });
 
 describe("DictionariesView", () => {
-  it("показывает восемь карточек, включая болезни и аллергии", async () => {
+  it("показывает девять карточек, включая болезни, аллергии и прививки", async () => {
     const { container } = renderView([]);
 
     expect(await screen.findByRole("heading", { name: "Болезни" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Аллергии" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Прививки" })).toBeTruthy();
     expect(await screen.findByText("Справочник болезней пока пуст")).toBeTruthy();
     expect(screen.getByText("Справочник аллергий пока пуст")).toBeTruthy();
-    expect(container.querySelectorAll("section.section-card")).toHaveLength(8);
+    expect(screen.getByText("Справочник прививок пока пуст")).toBeTruthy();
+    expect(container.querySelectorAll("section.section-card")).toHaveLength(9);
     expect(api.listDictionary).toHaveBeenCalledWith("illness");
     expect(api.listDictionary).toHaveBeenCalledWith("allergy");
+    expect(api.listDictionary).toHaveBeenCalledWith("vaccination");
   });
 
   it("показывает пять учеников из 137 и полный счётчик", async () => {

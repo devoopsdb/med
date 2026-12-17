@@ -78,6 +78,15 @@ pub struct SaveStudentCardInput {
     pub illnesses: Vec<String>,
     #[serde(default)]
     pub allergies: Vec<String>,
+    #[serde(default)]
+    pub vaccinations: Vec<StudentVaccination>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StudentVaccination {
+    pub name: String,
+    #[serde(default)]
+    pub performed_on: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -89,6 +98,7 @@ pub struct StudentCard {
     pub comment: Option<String>,
     pub illnesses: Vec<String>,
     pub allergies: Vec<String>,
+    pub vaccinations: Vec<StudentVaccination>,
 }
 
 #[derive(Debug, Serialize)]
@@ -255,6 +265,7 @@ pub enum DictKind {
     FirstAid,
     Illness,
     Allergy,
+    Vaccination,
 }
 
 impl DictKind {
@@ -266,6 +277,7 @@ impl DictKind {
             DictKind::FirstAid => "first_aid_actions",
             DictKind::Illness => "illnesses",
             DictKind::Allergy => "allergies",
+            DictKind::Vaccination => "vaccinations",
         }
     }
 }

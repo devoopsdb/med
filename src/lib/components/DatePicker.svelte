@@ -58,9 +58,10 @@
   }
 
   function openCalendar() {
-    const base = parseDisplayDate(draft) ?? value;
-    viewYear = Number(base.slice(0, 4));
-    viewMonth = Number(base.slice(5, 7)) - 1;
+    const base = parseDisplayDate(draft) ?? value ?? "";
+    const fallback = /^\d{4}-\d{2}-\d{2}$/.test(base) ? base : todayIso();
+    viewYear = Number(fallback.slice(0, 4));
+    viewMonth = Number(fallback.slice(5, 7)) - 1;
     open = true;
   }
 

@@ -76,6 +76,12 @@ export interface StudentCard {
   comment: string | null;
   illnesses: string[];
   allergies: string[];
+  vaccinations: StudentVaccination[];
+}
+
+export interface StudentVaccination {
+  name: string;
+  performed_on: string | null;
 }
 
 export interface SaveStudentCardInput {
@@ -85,6 +91,7 @@ export interface SaveStudentCardInput {
   comment?: string | null;
   illnesses?: string[];
   allergies?: string[];
+  vaccinations?: StudentVaccination[];
 }
 
 export interface MedicationSummary {
@@ -171,7 +178,14 @@ export interface ReportPayload {
   hour_activity: HourPoint[];
 }
 
-export type DictKind = "diagnosis" | "note" | "grade" | "first_aid" | "illness" | "allergy";
+export type DictKind =
+  | "diagnosis"
+  | "note"
+  | "grade"
+  | "first_aid"
+  | "illness"
+  | "allergy"
+  | "vaccination";
 
 export interface DictionaryRow {
   id: number;
@@ -219,6 +233,12 @@ export const getStudentCard = (studentId: number) =>
 
 export const updateStudentCard = (studentId: number, input: SaveStudentCardInput) =>
   invoke<StudentCard>("update_student_card", { studentId, input });
+
+export const listStudentCards = (search?: string) =>
+  invoke<StudentCard[]>("list_student_cards", { search: search || null });
+
+export const findStudentCard = (fullName: string) =>
+  invoke<StudentCard | null>("find_student_card", { fullName });
 
 export const listMedications = (search?: string) =>
   invoke<MedicationSummary[]>("list_medications", { search: search || null });

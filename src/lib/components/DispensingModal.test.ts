@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, cleanup } from "@testing-library/svelte";
+import { render, screen, fireEvent, cleanup, within } from "@testing-library/svelte";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -53,6 +53,155 @@ describe("DispensingModal", () => {
       if (command === "create_dispensing") return {};
       return null;
     });
+  });
+
+  it("подставляет класс из медкарты при вводе ФИО ученика", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "search_students" || command === "search_medications") return [];
+      if (command === "search_dictionary") return [];
+      if (command === "find_student_card") {
+        return {
+          student_id: 1,
+          full_name: "Иван Иванов",
+          birth_date: null,
+          grade_name: "9Б",
+          comment: null,
+          illnesses: [],
+          allergies: [],
+        };
+      }
+      return null;
+    });
+    renderModal();
+
+    await fireEvent.input(screen.getByLabelText("ФИО"), {
+      target: { value: "Иван Иванов" },
+    });
+
+    await vi.waitFor(
+      () => expect((screen.getByLabelText("Класс") as HTMLInputElement).value).toBe("9Б"),
+      { timeout: 1500 },
+    );
+    expect(invoke.mock.calls.some((call) => call[0] === "find_student_card")).toBe(true);
+  });
+
+  it("открывает и заполняет медкарту нового ученика из формы выдачи", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "search_students" || command === "search_medications") return [];
+      if (command === "search_dictionary") return [];
+      if (command === "find_student_card") return null;
+      if (command === "create_student") {
+        return {
+          student_id: 5,
+          full_name: "Новый Ученик",
+          birth_date: "2012-05-10",
+          grade_name: "7Б",
+          comment: "Комментарий",
+          illnesses: [],
+          allergies: [],
+          vaccinations: [],
+        };
+      }
+      return null;
+    });
+    renderModal();
+
+    await fireEvent.input(screen.getByLabelText("ФИО"), {
+      target: { value: "Новый Ученик" },
+    });
+    await fireEvent.input(screen.getByLabelText("Класс"), {
+      target: { value: "7А" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Открыть медкарту" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Медкарта ученика" });
+    expect((within(dialog).getByLabelText("ФИО") as HTMLInputElement).value).toBe("Новый Ученик");
+    expect((within(dialog).getByLabelText("Класс") as HTMLInputElement).value).toBe("7А");
+    await fireEvent.input(within(dialog).getByLabelText("Дата рождения"), {
+      target: { value: "10.05.2012" },
+    });
+    await fireEvent.input(within(dialog).getByLabelText("Комментарий"), {
+      target: { value: "Комментарий" },
+    });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+
+    await vi.waitFor(() =>
+      expect(invoke.mock.calls.some((call) => call[0] === "create_student")).toBe(true),
+    );
+    const created = invoke.mock.calls.find((call) => call[0] === "create_student")![1].input;
+    expect(created.full_name).toBe("Новый Ученик");
+    expect(created.grade).toBe("7А");
+    expect(created.birth_date).toBe("2012-05-10");
+    expect(created.comment).toBe("Комментарий");
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Медкарта ученика" })).toBeNull(),
+    );
+    expect((screen.getByLabelText("Класс") as HTMLInputElement).value).toBe("7Б");
+  });
+
+  it("открывает существующую медкарту для просмотра и редактирования", async () => {
+    const existing = {
+      student_id: 1,
+      full_name: "Иван Иванов",
+      birth_date: "2012-05-10",
+      grade_name: "9Б",
+      comment: "Старый комментарий",
+      illnesses: ["Qrip"],
+      allergies: ["Toz"],
+      vaccinations: [],
+    };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "search_students" || command === "search_medications") return [];
+      if (command === "search_dictionary") return [];
+      if (command === "find_student_card") return existing;
+      if (command === "update_student_card") {
+        return { ...existing, comment: "Новый комментарий" };
+      }
+      return null;
+    });
+    const { onToast } = renderModal();
+
+    await fireEvent.input(screen.getByLabelText("ФИО"), {
+      target: { value: "Иван Иванов" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Открыть медкарту" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Медкарта ученика" });
+    expect((within(dialog).getByLabelText("ФИО") as HTMLInputElement).value).toBe("Иван Иванов");
+    expect((within(dialog).getByLabelText("Класс") as HTMLInputElement).value).toBe("9Б");
+    expect((within(dialog).getByLabelText("Комментарий") as HTMLTextAreaElement).value).toBe(
+      "Старый комментарий",
+    );
+    await fireEvent.input(within(dialog).getByLabelText("Комментарий"), {
+      target: { value: "Новый комментарий" },
+    });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+
+    await vi.waitFor(() => {
+      const update = invoke.mock.calls.find((call) => call[0] === "update_student_card");
+      expect(update).toBeTruthy();
+      expect(update![1].studentId).toBe(1);
+      expect(update![1].input.comment).toBe("Новый комментарий");
+    });
+    expect(onToast).toHaveBeenCalledWith("Карточка сохранена", "success");
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Медкарта ученика" })).toBeNull(),
+    );
+    expect(
+      invoke.mock.calls.some(
+        (call) => call[0] === "find_student_card" && call[1].fullName === "Иван Иванов",
+      ),
+    ).toBe(true);
+  });
+
+  it("не открывает медкарту без ФИО", async () => {
+    renderModal();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Открыть медкарту" }));
+
+    expect(await screen.findByText("Укажите ФИО")).toBeTruthy();
+    expect(invoke.mock.calls.some((call) => call[0] === "find_student_card")).toBe(false);
+    expect(screen.queryByRole("dialog", { name: "Медкарта ученика" })).toBeNull();
   });
 
   it("отправляет набор лекарств с количествами", async () => {

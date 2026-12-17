@@ -3,15 +3,8 @@
   import { untrack } from "svelte";
   import StudentCardForm from "../components/StudentCardForm.svelte";
   import StudentVisitHistoryModal from "../components/StudentVisitHistoryModal.svelte";
-  import {
-    getStudentCard,
-    listDispensings,
-    listStudents,
-    type DispensingRecord,
-    type StudentCard,
-    type StudentSummary,
-  } from "../api";
-  import { formatDisplayDate, formatIssuedDisplay } from "../dates";
+  import { listStudentCards, type StudentCard, type StudentVaccination } from "../api";
+  import { formatDisplayDate } from "../dates";
   import { formatAge, t } from "../i18n/index.svelte";
 
   interface Props {
@@ -21,31 +14,23 @@
 
   let { visible, onToast }: Props = $props();
 
-  let students = $state<StudentSummary[]>([]);
+  let cards = $state<StudentCard[]>([]);
   let search = $state("");
   let listLoading = $state(false);
-  let selectedId = $state<number | null>(null);
-  let card = $state<StudentCard | null>(null);
-  let cardLoading = $state(false);
-  let recentVisits = $state<DispensingRecord[]>([]);
-  let visitTotal = $state(0);
-  let historyOpen = $state(false);
-  let mode = $state<"view" | "edit" | "create">("view");
+  let formMode = $state<"create" | "edit" | null>(null);
+  let editingCard = $state<StudentCard | null>(null);
+  let visitsCard = $state<StudentCard | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
   $effect(() => {
     if (!visible) return;
-    untrack(() => {
-      void reloadStudents();
-      if (selectedId !== null) void loadStudent(selectedId);
-    });
+    untrack(() => void reloadCards());
   });
 
-  async function reloadStudents() {
+  async function reloadCards() {
     listLoading = true;
     try {
-      const list = await listStudents(search.trim() || undefined);
-      students = list;
+      cards = await listStudentCards(search.trim() || undefined);
     } catch (error) {
       onToast(String(error), "error");
     } finally {
@@ -53,456 +38,234 @@
     }
   }
 
-  async function loadVisits(studentId: number) {
-    try {
-      const visits = await listDispensings({ student_id: studentId, limit: 3, offset: 0 });
-      if (selectedId !== studentId) return;
-      recentVisits = visits.items;
-      visitTotal = visits.total;
-    } catch (error) {
-      onToast(String(error), "error");
-      if (selectedId === studentId) {
-        recentVisits = [];
-        visitTotal = 0;
-      }
-    }
-  }
-
-  async function loadStudent(studentId: number) {
-    cardLoading = true;
-    try {
-      const [cardData, visits] = await Promise.all([
-        getStudentCard(studentId),
-        listDispensings({ student_id: studentId, limit: 3, offset: 0 }),
-      ]);
-      if (selectedId !== studentId) return;
-      card = cardData;
-      recentVisits = visits.items;
-      visitTotal = visits.total;
-    } catch (error) {
-      onToast(String(error), "error");
-      if (selectedId === studentId) {
-        card = null;
-        recentVisits = [];
-        visitTotal = 0;
-      }
-    } finally {
-      cardLoading = false;
-    }
-  }
-
-  function selectStudent(studentId: number) {
-    selectedId = studentId;
-    mode = "view";
-    historyOpen = false;
-    void loadStudent(studentId);
-  }
-
   function handleSearch(event: Event) {
     search = (event.currentTarget as HTMLInputElement).value;
     if (searchTimer) clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => void reloadStudents(), 250);
+    searchTimer = setTimeout(() => void reloadCards(), 250);
   }
 
   function openCreate() {
-    mode = "create";
+    editingCard = null;
+    formMode = "create";
   }
 
-  function openEdit() {
-    if (card) mode = "edit";
+  function openEdit(card: StudentCard) {
+    editingCard = card;
+    formMode = "edit";
   }
 
   function closeForm() {
-    mode = "view";
+    formMode = null;
+    editingCard = null;
   }
 
-  async function handleSaved(saved: StudentCard) {
-    mode = "view";
-    selectedId = saved.student_id;
-    card = saved;
-    recentVisits = [];
-    visitTotal = 0;
-    await reloadStudents();
-    await loadVisits(saved.student_id);
+  async function handleSaved() {
+    closeForm();
+    await reloadCards();
   }
 
-  const birthDateLabel = $derived(
-    card?.birth_date ? formatDisplayDate(card.birth_date) : t("card.emptyValue"),
-  );
-  const ageLabel = $derived(formatAge(card?.birth_date) || t("card.emptyValue"));
-  const gradeLabel = $derived(card?.grade_name ?? t("card.emptyValue"));
+  function vaccinationLabel(vaccination: StudentVaccination): string {
+    return vaccination.performed_on
+      ? `${vaccination.name} — ${formatDisplayDate(vaccination.performed_on)}`
+      : vaccination.name;
+  }
 </script>
 
 <div class="page">
-  <aside class="card list-panel" aria-label={t("card.listAria")}>
-    <div class="list-search">
-      <label class="visually-hidden" for="student-search">{t("card.searchAria")}</label>
-      <input
-        id="student-search"
-        class="input"
-        type="search"
-        placeholder={t("card.searchPlaceholder")}
-        value={search}
-        oninput={handleSearch}
-      />
-    </div>
-    <button type="button" class="btn btn-primary" onclick={openCreate}>
-      {t("card.addStudent")}
-    </button>
-    <ul class="student-list">
-      {#each students as student (student.id)}
-        <li>
-          <button
-            type="button"
-            class="student-item"
-            class:active={student.id === selectedId}
-            onclick={() => selectStudent(student.id)}
-          >
-            {student.full_name}
-          </button>
-        </li>
-      {:else}
-        <li class="empty-note">
-          {listLoading ? t("common.loading") : t("card.emptyList")}
-        </li>
-      {/each}
-    </ul>
-  </aside>
-
-  <section class="card card-panel" aria-live="polite">
-    {#if mode === "create"}
-      <StudentCardForm
-        mode="create"
-        onSaved={handleSaved}
-        onCancel={closeForm}
-        {onToast}
-      />
-    {:else if mode === "edit" && card}
-      <StudentCardForm
-        mode="edit"
-        {card}
-        onSaved={handleSaved}
-        onCancel={closeForm}
-        {onToast}
-      />
-    {:else if card}
-      <article class="card-view" aria-labelledby="card-title">
-        <header class="card-head">
-          <h2 id="card-title">{card.full_name}</h2>
-          <button type="button" class="btn btn-secondary" onclick={openEdit}>
-            {t("common.edit")}
-          </button>
-        </header>
-
-        <div class="card-meta">
-          <span class="meta-item">
-            {t("field.birthDate")}: <span>{birthDateLabel}</span>
-          </span>
-          <span class="meta-item">{t("card.age")}: {ageLabel}</span>
-          <span class="meta-item">{t("field.grade")}: {gradeLabel}</span>
+  <section class="journal" aria-labelledby="cards-title">
+    <div class="journal-head">
+      <div class="journal-title">
+        <h2 id="cards-title">{t("card.tableTitle")}</h2>
+        <p class="muted">{t("card.totalStudents", { count: cards.length })}</p>
+      </div>
+      <div class="journal-filters">
+        <div class="search-field">
+          <label class="visually-hidden" for="cards-search">{t("card.searchAria")}</label>
+          <span class="search-icon glyph" aria-hidden="true">🔍</span>
+          <input
+            id="cards-search"
+            class="input"
+            type="search"
+            placeholder={t("card.searchPlaceholder")}
+            value={search}
+            oninput={handleSearch}
+          />
         </div>
+        <button type="button" class="btn btn-primary" onclick={openCreate}>
+          {t("card.addStudent")}
+        </button>
+      </div>
+    </div>
 
-        <section class="card-section" aria-labelledby="card-illnesses-title">
-          <h3 id="card-illnesses-title">{t("card.illnesses")}</h3>
-          {#if card.illnesses.length > 0}
-            <ul class="chips">
-              {#each card.illnesses as value (value)}
-                <li class="chip">{value}</li>
-              {/each}
-            </ul>
-          {:else}
-            <p class="empty-note">{t("card.emptyValue")}</p>
-          {/if}
-        </section>
-
-        <section class="card-section" aria-labelledby="card-allergies-title">
-          <h3 id="card-allergies-title">{t("card.allergies")}</h3>
-          {#if card.allergies.length > 0}
-            <ul class="chips">
-              {#each card.allergies as value (value)}
-                <li class="chip">{value}</li>
-              {/each}
-            </ul>
-          {:else}
-            <p class="empty-note">{t("card.emptyValue")}</p>
-          {/if}
-        </section>
-
-        <section class="card-section" aria-labelledby="card-comment-title">
-          <h3 id="card-comment-title">{t("field.comment")}</h3>
-          {#if card.comment}
-            <p class="comment-text">{card.comment}</p>
-          {:else}
-            <p class="empty-note">{t("card.emptyValue")}</p>
-          {/if}
-        </section>
-
-        <section class="card-section visits-section" aria-labelledby="card-visits-title">
-          <div class="visits-head">
-            <h3 id="card-visits-title">{t("card.visits")}</h3>
-            {#if visitTotal > 0}
-              <button
-                type="button"
-                class="btn btn-secondary"
-                onclick={() => (historyOpen = true)}
-              >
-                {t("card.fullHistory")}
-              </button>
-            {/if}
-          </div>
-          {#if recentVisits.length === 0}
-            <p class="empty-note">{t("card.noVisits")}</p>
-          {:else}
-            <ul class="visit-list">
-              {#each recentVisits as visit (visit.id)}
-                <li class="visit-item">
-                  <div class="visit-head">
-                    <span class="visit-time">{formatIssuedDisplay(visit.issued_at)}</span>
-                    {#if visit.sent_home}
-                      <span
-                        class="glyph-mark"
-                        role="img"
-                        aria-label={t("journal.colHome")}
-                        title={t("journal.colHome")}
-                      >
-                        <span class="glyph" aria-hidden="true">🏠</span>
-                      </span>
-                    {/if}
+    <div class="card table-card">
+      <div class="table-scroll">
+        <table class="table cards-table">
+          <colgroup>
+            <col style="width: 150px" />
+            <col style="width: 105px" />
+            <col style="width: 85px" />
+            <col style="width: 60px" />
+            <col />
+            <col />
+            <col />
+            <col />
+            <col style="width: 88px" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>{t("journal.colFullName")}</th>
+              <th>{t("field.birthDate")}</th>
+              <th>{t("card.age")}</th>
+              <th>{t("field.grade")}</th>
+              <th>{t("card.illnesses")}</th>
+              <th>{t("card.allergies")}</th>
+              <th>{t("card.vaccinations")}</th>
+              <th>{t("field.comment")}</th>
+              <th><span class="visually-hidden">{t("common.actions")}</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each cards as card (card.student_id)}
+              <tr>
+                <td class="clamp" title={card.full_name}>{card.full_name}</td>
+                <td class="nowrap">
+                  {card.birth_date ? formatDisplayDate(card.birth_date) : t("card.emptyValue")}
+                </td>
+                <td class="nowrap">{formatAge(card.birth_date) || t("card.emptyValue")}</td>
+                <td>{card.grade_name ?? t("card.emptyValue")}</td>
+                <td>
+                  <div class="chips">
+                    {#each card.illnesses as value (value)}
+                      <span class="chip" title={value}>{value}</span>
+                    {:else}
+                      <span class="empty-cell">{t("card.emptyValue")}</span>
+                    {/each}
                   </div>
-                  <dl class="visit-grid">
-                    <div>
-                      <dt>{t("journal.colMedications")}</dt>
-                      <dd>
-                        <div class="chips">
-                          {#each visit.medications as line (line.medication_id)}
-                            <span class="chip">{line.name} × {line.quantity}</span>
-                          {:else}
-                            <span class="empty-note">{t("card.emptyValue")}</span>
-                          {/each}
-                        </div>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>{t("journal.colFirstAid")}</dt>
-                      <dd>
-                        <div class="chips">
-                          {#each visit.first_aid as value (value)}
-                            <span class="chip">{value}</span>
-                          {:else}
-                            <span class="empty-note">{t("card.emptyValue")}</span>
-                          {/each}
-                        </div>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>{t("journal.colDiagnosis")}</dt>
-                      <dd>{visit.diagnosis_name ?? t("card.emptyValue")}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("journal.colNote")}</dt>
-                      <dd>{visit.note_name ?? t("card.emptyValue")}</dd>
-                    </div>
-                  </dl>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </section>
-      </article>
-    {:else}
-      <p class="empty-note">{cardLoading ? t("common.loading") : t("card.emptySelection")}</p>
-    {/if}
+                </td>
+                <td>
+                  <div class="chips">
+                    {#each card.allergies as value (value)}
+                      <span class="chip" title={value}>{value}</span>
+                    {:else}
+                      <span class="empty-cell">{t("card.emptyValue")}</span>
+                    {/each}
+                  </div>
+                </td>
+                <td>
+                  <div class="chips">
+                    {#each card.vaccinations as vaccination, index (index)}
+                      <span class="chip" title={vaccination.name}>
+                        {vaccinationLabel(vaccination)}
+                      </span>
+                    {:else}
+                      <span class="empty-cell">{t("card.emptyValue")}</span>
+                    {/each}
+                  </div>
+                </td>
+                <td title={card.comment ?? ""}>
+                  <div class="comment-clamp">{card.comment ?? t("card.emptyValue")}</div>
+                </td>
+                <td class="actions">
+                  <div class="row-actions">
+                    <button
+                      type="button"
+                      class="btn-icon"
+                      aria-label={t("card.visitsTitle")}
+                      title={t("card.visitsTitle")}
+                      onclick={() => (visitsCard = card)}
+                    >
+                      <span class="glyph" aria-hidden="true">📋</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-icon"
+                      aria-label={t("common.edit")}
+                      title={t("common.edit")}
+                      onclick={() => openEdit(card)}
+                    >
+                      <span class="glyph" aria-hidden="true">✏️</span>
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            {:else}
+              <tr>
+                <td colspan="9" class="empty-note">
+                  {listLoading ? t("common.loading") : t("card.emptyList")}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </div>
   </section>
 </div>
 
-{#if historyOpen && selectedId !== null && card}
+{#if formMode}
+  <div class="overlay" role="presentation">
+    <div
+      class="modal card card-form-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="card-form-title"
+    >
+      <StudentCardForm
+        mode={formMode}
+        card={formMode === "edit" ? editingCard ?? undefined : undefined}
+        onSaved={handleSaved}
+        onCancel={closeForm}
+        {onToast}
+      />
+    </div>
+  </div>
+{/if}
+
+{#if visitsCard}
   <StudentVisitHistoryModal
-    studentId={selectedId}
-    studentName={card.full_name}
-    onClose={() => (historyOpen = false)}
+    studentId={visitsCard.student_id}
+    studentName={visitsCard.full_name}
+    onClose={() => (visitsCard = null)}
     {onToast}
   />
 {/if}
 
 <style>
   .page {
-    display: grid;
-    grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
-    gap: 20px;
-    align-items: start;
-  }
-
-  .list-panel {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 16px;
-    min-width: 0;
+    gap: 24px;
   }
 
-  .student-list {
+  .journal {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    max-height: calc(100vh - 220px);
-    overflow-y: auto;
+    gap: 16px;
   }
 
-  .student-item {
-    width: 100%;
-    padding: 8px 10px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-input);
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .student-item:hover {
-    background: var(--surface-muted);
-  }
-
-  .student-item.active {
-    border-color: var(--focus-blue);
-    background: var(--surface-muted);
-  }
-
-  .card-panel {
-    padding: 20px;
-    min-width: 0;
-  }
-
-  .card-view {
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-    min-width: 0;
-  }
-
-  .card-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-
-  .card-head h2 {
-    margin: 0;
-  }
-
-  .card-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 18px;
-    color: var(--ink-secondary);
-    font-size: 14px;
-  }
-
-  .card-section h3 {
-    margin: 0 0 8px;
-    font-size: 14px;
-  }
-
-  .visits-head {
+  .journal-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 8px;
-  }
-
-  .visits-head h3 {
-    margin: 0;
-  }
-
-  .chips {
-    display: flex;
+    gap: 16px;
     flex-wrap: wrap;
-    gap: 6px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
   }
 
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    padding: 3px 10px;
-    border-radius: var(--radius-pill);
-    background: var(--surface-muted);
-    font-size: 14px;
-  }
-
-  .comment-text {
-    margin: 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  .empty-note {
-    margin: 0;
-    color: var(--ink-secondary);
-    font-size: 14px;
-  }
-
-  .visit-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .visit-item {
-    padding: 12px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-input);
-    min-width: 0;
-  }
-
-  .visit-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 8px;
-  }
-
-  .visit-time {
-    font-size: 14px;
-    color: var(--ink-secondary);
-  }
-
-  .visit-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px 16px;
-    margin: 0;
-  }
-
-  .visit-grid dt {
+  .journal-title h2 {
     margin-bottom: 2px;
-    color: var(--ink-secondary);
-    font-size: 12px;
   }
 
-  .visit-grid dd {
-    margin: 0;
-    font-size: 14px;
-    overflow-wrap: anywhere;
-  }
-
-  .glyph-mark {
-    display: inline-flex;
+  .journal-filters {
+    display: flex;
     align-items: center;
-    justify-content: center;
+    gap: 12px;
+    flex-wrap: nowrap;
+  }
+
+  @media (max-width: 1100px) {
+    .journal-filters {
+      flex-wrap: wrap;
+    }
   }
 
   .glyph {
@@ -515,9 +278,154 @@
     line-height: 1;
   }
 
-  @media (max-width: 700px) {
-    .visit-grid {
-      grid-template-columns: minmax(0, 1fr);
+  .search-field {
+    position: relative;
+    flex: 0 0 360px;
+    width: 360px;
+  }
+
+  .search-icon {
+    position: absolute;
+    top: 50%;
+    left: 12px;
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+
+  .search-field .input {
+    min-height: 36px;
+    padding: 6px 14px 6px 38px;
+  }
+
+  .search-field .input::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  .table-scroll {
+    overflow: clip;
+  }
+
+  @media (max-width: 1150px) {
+    .table-scroll {
+      overflow-x: auto;
     }
+  }
+
+  .cards-table {
+    table-layout: fixed;
+    min-width: 1080px;
+  }
+
+  .cards-table th {
+    position: sticky;
+    top: 44px;
+    z-index: 1;
+    padding: 12px 16px;
+    background: var(--surface-muted);
+    border-bottom: 0;
+    box-shadow: inset 0 -1px 0 var(--border);
+  }
+
+  .cards-table thead th:first-child {
+    border-top-left-radius: calc(var(--radius-card) - 1px);
+  }
+
+  .cards-table thead th:last-child {
+    border-top-right-radius: calc(var(--radius-card) - 1px);
+  }
+
+  .cards-table tbody tr:last-child td:first-child {
+    border-bottom-left-radius: calc(var(--radius-card) - 1px);
+  }
+
+  .cards-table tbody tr:last-child td:last-child {
+    border-bottom-right-radius: calc(var(--radius-card) - 1px);
+  }
+
+  .cards-table td {
+    padding: 12px 16px;
+    vertical-align: top;
+  }
+
+  .clamp {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .comment-clamp {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  .nowrap {
+    white-space: nowrap;
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .chip {
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-muted);
+    font-size: 12px;
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .empty-cell {
+    color: var(--ink-secondary);
+  }
+
+  .row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    transition:
+      background-color 120ms ease,
+      transform 120ms ease;
+  }
+
+  .btn-icon:hover:not(:disabled) {
+    background: var(--surface-muted);
+  }
+
+  .btn-icon:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .btn-icon:focus-visible {
+    outline: none;
+    background: var(--surface-muted);
+    box-shadow:
+      0 0 0 1.5px var(--focus-blue),
+      0 0 0 4px rgba(0, 113, 227, 0.14);
+  }
+
+  .card-form-modal {
+    width: min(720px, 100%);
+    max-height: min(88vh, 900px);
+    overflow-y: auto;
   }
 </style>

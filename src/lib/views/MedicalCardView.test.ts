@@ -2,30 +2,18 @@ import { render, screen, cleanup, fireEvent, waitFor, within } from "@testing-li
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const api = vi.hoisted(() => ({
-  listStudents: vi.fn(),
-  getStudentCard: vi.fn(),
+  listStudentCards: vi.fn(),
   listDispensings: vi.fn(),
   createStudent: vi.fn(),
   updateStudentCard: vi.fn(),
   searchDictionary: vi.fn(),
-  searchStudents: vi.fn(),
 }));
 
 vi.mock("../api", () => api);
 
 import MedicalCardView from "./MedicalCardView.svelte";
 import { formatAge } from "../i18n/index.svelte";
-import type { DispensingRecord, StudentCard, StudentSummary } from "../api";
-
-function student(id: number, name: string): StudentSummary {
-  return {
-    id,
-    full_name: name,
-    dispensing_count: 0,
-    total_quantity: 0,
-    created_at: "2026-01-01T00:00:00",
-  };
-}
+import type { StudentCard } from "../api";
 
 function card(overrides: Partial<StudentCard> = {}): StudentCard {
   return {
@@ -36,29 +24,21 @@ function card(overrides: Partial<StudentCard> = {}): StudentCard {
     comment: "Аллергия на пыль\nнаблюдение",
     illnesses: ["Qrip", "Angina"],
     allergies: ["Toz"],
+    vaccinations: [{ name: "BCG", performed_on: "2012-05-10" }],
     ...overrides,
   };
 }
 
-function visit(id: number, issuedAt: string, overrides: Partial<DispensingRecord> = {}): DispensingRecord {
-  return {
-    id,
-    student_id: 1,
-    full_name: "Иван Иванов",
-    issued_at: issuedAt,
-    medications: [{ medication_id: 1, name: "Анальгин", quantity: 2 }],
-    total_quantity: 2,
-    diagnosis_name: "ОРВИ",
-    note_name: "Покой",
-    grade_name: "7А",
-    temperature: null,
-    sent_home: false,
-    first_aid: ["Холод"],
-    created_at: issuedAt,
-    updated_at: issuedAt,
-    ...overrides,
-  };
-}
+const emptyCard: StudentCard = {
+  student_id: 2,
+  full_name: "Мария Петрова",
+  birth_date: null,
+  grade_name: null,
+  comment: null,
+  illnesses: [],
+  allergies: [],
+  vaccinations: [],
+};
 
 function renderView(onToast = vi.fn()) {
   const { container } = render(MedicalCardView, {
@@ -73,117 +53,82 @@ beforeEach(() => {
   for (const mock of Object.values(api)) {
     mock.mockReset();
   }
-  api.listStudents.mockResolvedValue([student(1, "Иван Иванов"), student(2, "Мария Петрова")]);
-  api.getStudentCard.mockResolvedValue(card());
+  api.listStudentCards.mockResolvedValue([card(), emptyCard]);
   api.listDispensings.mockResolvedValue({ items: [], total: 0 });
   api.searchDictionary.mockResolvedValue([]);
-  api.searchStudents.mockResolvedValue([]);
-  api.createStudent.mockResolvedValue(card({ student_id: 3, full_name: "Новый Ученик" }));
+  api.createStudent.mockResolvedValue(
+    card({
+      student_id: 3,
+      full_name: "Новый Ученик",
+      birth_date: null,
+      grade_name: null,
+      comment: null,
+      illnesses: [],
+      allergies: [],
+      vaccinations: [],
+    }),
+  );
   api.updateStudentCard.mockResolvedValue(card());
 });
 
 describe("MedicalCardView", () => {
-  it("загружает список учеников и открывает карточку выбранного", async () => {
+  it("показывает таблицу медкарт с полями учеников", async () => {
     renderView();
 
-    const item = await screen.findByRole("button", { name: "Иван Иванов" });
-    await fireEvent.click(item);
+    expect(await screen.findByRole("heading", { name: "Медкарты учеников" })).toBeTruthy();
+    expect(await screen.findByText("Всего учеников: 2")).toBeTruthy();
+    expect(screen.getByLabelText("Поиск ученика")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Добавить ученика" })).toBeTruthy();
+    for (const header of [
+      "ФИО",
+      "Дата рождения",
+      "Возраст",
+      "Класс",
+      "Перенесённые болезни",
+      "Аллергии",
+      "Прививки",
+      "Комментарий",
+    ]) {
+      expect(screen.getByRole("columnheader", { name: header })).toBeTruthy();
+    }
 
-    await waitFor(() => expect(api.getStudentCard).toHaveBeenCalledWith(1));
-    expect(await screen.findByRole("heading", { name: "Иван Иванов" })).toBeTruthy();
+    expect(screen.getByText("Иван Иванов")).toBeTruthy();
     expect(screen.getByText("10.05.2012")).toBeTruthy();
-    expect(screen.getByText(`Возраст: ${formatAge("2012-05-10")}`)).toBeTruthy();
-    expect(screen.getByText("Класс: 7А")).toBeTruthy();
+    expect(screen.getByText(formatAge("2012-05-10"))).toBeTruthy();
+    expect(screen.getByText("7А")).toBeTruthy();
     expect(screen.getByText("Qrip")).toBeTruthy();
     expect(screen.getByText("Angina")).toBeTruthy();
     expect(screen.getByText("Toz")).toBeTruthy();
+    expect(screen.getByText("BCG — 10.05.2012")).toBeTruthy();
     expect(screen.getByText(/Аллергия на пыль/)).toBeTruthy();
-    expect(screen.getByText(/наблюдение/)).toBeTruthy();
+
+    const emptyRow = screen.getByText("Мария Петрова").closest("tr") as HTMLElement;
+    expect(within(emptyRow).getAllByText("—")).toHaveLength(7);
   });
 
-  it("фильтрует список учеников поиском", async () => {
+  it("фильтрует медкарты поиском", async () => {
     renderView();
-    await screen.findByRole("button", { name: "Иван Иванов" });
+    await screen.findByText("Иван Иванов");
 
-    api.listStudents.mockResolvedValue([student(2, "Мария Петрова")]);
-    const search = screen.getByLabelText("Поиск ученика");
-    await fireEvent.input(search, { target: { value: "мария" } });
-
-    await waitFor(() => expect(api.listStudents).toHaveBeenLastCalledWith("мария"));
-    expect(await screen.findByRole("button", { name: "Мария Петрова" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Иван Иванов" })).toBeNull();
-  });
-
-  it("показывает пустые значения карточки без возраста", async () => {
-    api.getStudentCard.mockResolvedValue(
-      card({
-        birth_date: null,
-        grade_name: null,
-        comment: null,
-        illnesses: [],
-        allergies: [],
-      }),
-    );
-    renderView();
-
-    await fireEvent.click(await screen.findByRole("button", { name: "Иван Иванов" }));
-
-    expect(await screen.findByRole("heading", { name: "Иван Иванов" })).toBeTruthy();
-    expect(screen.getByText("Возраст: —")).toBeTruthy();
-    expect(screen.getByText("Класс: —")).toBeTruthy();
-    expect(screen.queryByText("10.05.2012")).toBeNull();
-    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(4);
-  });
-
-  it("показывает три последних визита с деталями", async () => {
-    api.listDispensings.mockResolvedValue({
-      items: [
-        visit(3, "2026-12-12T10:00:00", { sent_home: true }),
-        visit(2, "2026-12-11T10:00:00"),
-        visit(1, "2026-12-10T10:00:00"),
-      ],
-      total: 5,
+    api.listStudentCards.mockResolvedValue([emptyCard]);
+    await fireEvent.input(screen.getByLabelText("Поиск ученика"), {
+      target: { value: "мария" },
     });
-    renderView();
 
-    await fireEvent.click(await screen.findByRole("button", { name: "Иван Иванов" }));
-
-    await waitFor(() =>
-      expect(api.listDispensings).toHaveBeenCalledWith({
-        student_id: 1,
-        limit: 3,
-        offset: 0,
-      }),
-    );
-    const visitsSection = await screen.findByRole("region", { name: "Последние визиты" });
-    expect(within(visitsSection).getAllByRole("listitem")).toHaveLength(3);
-    expect(within(visitsSection).getByText("12.12.2026 10:00")).toBeTruthy();
-    expect(within(visitsSection).getAllByText("Анальгин × 2").length).toBeGreaterThan(0);
-    expect(within(visitsSection).getAllByText("Холод").length).toBeGreaterThan(0);
-    expect(within(visitsSection).getAllByText("ОРВИ").length).toBeGreaterThan(0);
-    expect(within(visitsSection).getAllByText("Покой").length).toBeGreaterThan(0);
-    expect(within(visitsSection).getByRole("img", { name: "Домой" })).toBeTruthy();
+    await waitFor(() => expect(api.listStudentCards).toHaveBeenLastCalledWith("мария"));
+    expect(await screen.findByText("Мария Петрова")).toBeTruthy();
+    expect(screen.queryByText("Иван Иванов")).toBeNull();
   });
 
-  it("показывает сообщение об отсутствии визитов", async () => {
-    renderView();
-    await fireEvent.click(await screen.findByRole("button", { name: "Иван Иванов" }));
-
-    expect(await screen.findByText("Визитов пока нет")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Вся история визитов" })).toBeNull();
-  });
-
-  it("открывает форму нового ученика в правой панели", async () => {
+  it("показывает пустое состояние при отсутствии учеников", async () => {
+    api.listStudentCards.mockResolvedValue([]);
     renderView();
 
-    await fireEvent.click(await screen.findByRole("button", { name: "Добавить ученика" }));
-
-    expect(screen.getByRole("heading", { name: "Новый ученик" })).toBeTruthy();
-    expect(screen.getByLabelText("ФИО")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Отмена" })).toBeTruthy();
+    expect(await screen.findByText("Ученики не найдены")).toBeTruthy();
+    expect(screen.getByText("Всего учеников: 0")).toBeTruthy();
   });
 
-  it("создаёт ученика из вкладки и открывает его карточку", async () => {
+  it("открывает модалку нового ученика и добавляет его в таблицу", async () => {
     const created = card({
       student_id: 3,
       full_name: "Новый Ученик",
@@ -192,82 +137,67 @@ describe("MedicalCardView", () => {
       comment: null,
       illnesses: [],
       allergies: [],
+      vaccinations: [],
     });
     api.createStudent.mockResolvedValue(created);
-    api.getStudentCard.mockResolvedValue(created);
-    api.listStudents.mockResolvedValue([student(3, "Новый Ученик")]);
+    api.listStudentCards.mockResolvedValueOnce([]).mockResolvedValueOnce([created]);
     const { onToast } = renderView();
+    await screen.findByText("Ученики не найдены");
 
-    await fireEvent.click(await screen.findByRole("button", { name: "Добавить ученика" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Добавить ученика" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Новый ученик" })).toBeTruthy();
+
     await fireEvent.input(screen.getByLabelText("ФИО"), {
       target: { value: "Новый Ученик" },
     });
     await fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 
     await waitFor(() => expect(api.createStudent).toHaveBeenCalled());
-    expect(await screen.findByRole("heading", { name: "Новый Ученик" })).toBeTruthy();
     expect(onToast).toHaveBeenCalledWith("Ученик добавлен", "success");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText("Новый Ученик")).toBeTruthy();
   });
 
-  it("редактирует карточку и возвращается в режим просмотра", async () => {
-    const updated = card({ comment: "Обновлённый комментарий" });
+  it("редактирует карточку в модалке и обновляет таблицу", async () => {
+    const updated = card({ comment: "Новый комментарий" });
+    api.listStudentCards.mockResolvedValueOnce([card()]).mockResolvedValueOnce([updated]);
     api.updateStudentCard.mockResolvedValue(updated);
     const { onToast } = renderView();
+    await screen.findByText("Иван Иванов");
 
-    await fireEvent.click(await screen.findByRole("button", { name: "Иван Иванов" }));
-    await screen.findByRole("heading", { name: "Иван Иванов" });
     await fireEvent.click(screen.getByRole("button", { name: "Редактировать" }));
-
+    expect(screen.getByRole("dialog")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Редактирование карточки" })).toBeTruthy();
     await fireEvent.input(screen.getByLabelText("Комментарий"), {
-      target: { value: "Обновлённый комментарий" },
+      target: { value: "Новый комментарий" },
     });
     await fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 
     await waitFor(() => expect(api.updateStudentCard).toHaveBeenCalled());
-    expect(await screen.findByRole("heading", { name: "Иван Иванов" })).toBeTruthy();
-    expect(screen.getByText("Обновлённый комментарий")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText("Новый комментарий")).toBeTruthy();
     expect(onToast).toHaveBeenCalledWith("Карточка сохранена", "success");
   });
 
-  it("открывает полную историю визитов по кнопке", async () => {
-    api.listDispensings.mockImplementation(async (filter: { limit?: number }) => {
-      if (filter.limit === 3) {
-        return {
-          items: [
-            visit(3, "2026-12-12T10:00:00"),
-            visit(2, "2026-12-11T10:00:00"),
-            visit(1, "2026-12-10T10:00:00"),
-          ],
-          total: 5,
-        };
-      }
-      return {
-        items: [
-          visit(5, "2026-12-14T10:00:00"),
-          visit(4, "2026-12-13T10:00:00"),
-          visit(3, "2026-12-12T10:00:00"),
-          visit(2, "2026-12-11T10:00:00"),
-          visit(1, "2026-12-10T10:00:00"),
-        ],
-        total: 5,
-      };
-    });
+  it("открывает модалку визитов из строки ученика", async () => {
+    api.listStudentCards.mockResolvedValue([card()]);
     renderView();
+    await screen.findByText("Иван Иванов");
 
-    await fireEvent.click(await screen.findByRole("button", { name: "Иван Иванов" }));
-    await screen.findByText("12.12.2026 10:00");
-    await fireEvent.click(screen.getByRole("button", { name: "Вся история визитов" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Визиты" }));
 
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toBeTruthy();
+    expect(await screen.findByRole("dialog")).toBeTruthy();
     await waitFor(() =>
       expect(api.listDispensings).toHaveBeenCalledWith({
         student_id: 1,
-        limit: 50,
+        limit: 3,
         offset: 0,
       }),
     );
-    expect(await screen.findByText("14.12.2026 10:00")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Визиты" })).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

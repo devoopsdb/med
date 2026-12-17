@@ -177,6 +177,26 @@ pub fn update_student_card(
 }
 
 #[tauri::command]
+pub fn list_student_cards(
+    state: State<'_, AppState>,
+    search: Option<String>,
+) -> Result<Vec<StudentCard>, String> {
+    with_db(&state, |conn, lang| {
+        queries::list_student_cards_core(lang, conn, search.as_deref())
+    })
+}
+
+#[tauri::command]
+pub fn find_student_card(
+    state: State<'_, AppState>,
+    full_name: String,
+) -> Result<Option<StudentCard>, String> {
+    with_db(&state, |conn, lang| {
+        queries::find_student_card_by_name_core(lang, conn, &full_name)
+    })
+}
+
+#[tauri::command]
 pub fn list_medications(
     state: State<'_, AppState>,
     search: Option<String>,

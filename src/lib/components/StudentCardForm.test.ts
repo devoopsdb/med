@@ -1,4 +1,4 @@
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/svelte";
+import { render, screen, cleanup, fireEvent, waitFor, within } from "@testing-library/svelte";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const api = vi.hoisted(() => ({
@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../api", () => api);
 
 import StudentCardForm from "./StudentCardForm.svelte";
+import { formatDisplayDate } from "../dates";
 import type { StudentCard } from "../api";
 
 function card(overrides: Partial<StudentCard> = {}): StudentCard {
@@ -21,6 +22,7 @@ function card(overrides: Partial<StudentCard> = {}): StudentCard {
     comment: "Старый комментарий",
     illnesses: ["Qrip"],
     allergies: ["Toz"],
+    vaccinations: [],
     ...overrides,
   };
 }
@@ -69,6 +71,7 @@ describe("StudentCardForm", () => {
         comment: null,
         illnesses: [],
         allergies: [],
+        vaccinations: [],
       }),
     );
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.anything(), "create"));
@@ -150,6 +153,7 @@ describe("StudentCardForm", () => {
         comment: "Новый\nкомментарий",
         illnesses: ["Angina"],
         allergies: ["Toz", "Pollen"],
+        vaccinations: [],
       }),
     );
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(updated, "edit"));
@@ -166,6 +170,114 @@ describe("StudentCardForm", () => {
       expect(api.updateStudentCard).toHaveBeenCalledWith(
         1,
         expect.objectContaining({ birth_date: null }),
+      ),
+    );
+  });
+
+  it("добавляет прививки без даты и с датой", async () => {
+    renderForm();
+
+    await fireEvent.input(screen.getByLabelText("ФИО"), {
+      target: { value: "Иван Иванов" },
+    });
+    await fireEvent.input(screen.getByLabelText("Название прививки"), {
+      target: { value: "BCG" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Добавить прививку" }));
+    await fireEvent.input(screen.getByLabelText("Название прививки"), {
+      target: { value: "АКДС" },
+    });
+    await fireEvent.input(screen.getByLabelText("Дата прививки"), {
+      target: { value: "10.05.2012" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Добавить прививку" }));
+
+    expect(screen.getByText("BCG")).toBeTruthy();
+    expect(screen.getByText("АКДС — 10.05.2012")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() =>
+      expect(api.createStudent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          vaccinations: [
+            { name: "BCG", performed_on: null },
+            { name: "АКДС", performed_on: "2012-05-10" },
+          ],
+        }),
+      ),
+    );
+  });
+
+  it("не добавляет дату прививки без названия", async () => {
+    renderForm();
+
+    await fireEvent.input(screen.getByLabelText("Дата прививки"), {
+      target: { value: "10.05.2012" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Добавить прививку" }));
+
+    expect(await screen.findByText("Укажите название прививки")).toBeTruthy();
+
+    await fireEvent.input(screen.getByLabelText("ФИО"), {
+      target: { value: "Иван Иванов" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(api.createStudent).not.toHaveBeenCalled();
+  });
+
+  it("выбирает дату прививки из календаря", async () => {
+    renderForm();
+
+    await fireEvent.input(screen.getByLabelText("Название прививки"), {
+      target: { value: "BCG" },
+    });
+    const dateInput = screen.getByLabelText("Дата прививки");
+    const field = dateInput.closest(".date-field") as HTMLElement;
+    await fireEvent.click(within(field).getByRole("button", { name: "Выберите дату" }));
+    const calendar = screen.getByRole("dialog", { name: "Выберите дату" });
+    await fireEvent.click(within(calendar).getByRole("button", { name: "1" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Добавить прививку" }));
+
+    const now = new Date();
+    const iso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+    expect(screen.getByText(`BCG — ${formatDisplayDate(iso)}`)).toBeTruthy();
+  });
+
+  it("отклоняет будущую дату прививки", async () => {
+    renderForm();
+
+    await fireEvent.input(screen.getByLabelText("Название прививки"), {
+      target: { value: "BCG" },
+    });
+    await fireEvent.input(screen.getByLabelText("Дата прививки"), {
+      target: { value: "01.01.2999" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Добавить прививку" }));
+
+    expect(await screen.findByText("Дата прививки не может быть в будущем")).toBeTruthy();
+  });
+
+  it("редактирует существующие прививки и удаляет выбранную", async () => {
+    const initial = card({
+      vaccinations: [
+        { name: "BCG", performed_on: "2012-05-10" },
+        { name: "АКДС", performed_on: null },
+      ],
+    });
+    renderForm({ mode: "edit", card: initial });
+
+    expect(screen.getByText("BCG — 10.05.2012")).toBeTruthy();
+    expect(screen.getByText("АКДС")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Удалить прививку: BCG" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() =>
+      expect(api.updateStudentCard).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({
+          vaccinations: [{ name: "АКДС", performed_on: null }],
+        }),
       ),
     );
   });

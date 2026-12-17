@@ -14,27 +14,64 @@
 
   let { studentId, studentName, onClose, onToast }: Props = $props();
 
+  const RECENT_LIMIT = 3;
   const PAGE_SIZE = 50;
 
+  let phase = $state<"recent" | "full">("recent");
   let items = $state<DispensingRecord[]>([]);
   let total = $state(0);
   let loading = $state(false);
 
   $effect(() => {
-    untrack(() => void load(true));
+    untrack(() => void loadRecent());
   });
 
-  async function load(reset: boolean) {
+  async function loadRecent() {
+    loading = true;
+    try {
+      const response = await listDispensings({
+        student_id: studentId,
+        limit: RECENT_LIMIT,
+        offset: 0,
+      });
+      items = response.items;
+      total = response.total;
+    } catch (error) {
+      onToast(String(error), "error");
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function openFullHistory() {
     if (loading) return;
     loading = true;
     try {
-      const offset = reset ? 0 : items.length;
       const response = await listDispensings({
         student_id: studentId,
         limit: PAGE_SIZE,
-        offset,
+        offset: 0,
       });
-      items = reset ? response.items : [...items, ...response.items];
+      items = response.items;
+      total = response.total;
+      phase = "full";
+    } catch (error) {
+      onToast(String(error), "error");
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function loadMore() {
+    if (loading) return;
+    loading = true;
+    try {
+      const response = await listDispensings({
+        student_id: studentId,
+        limit: PAGE_SIZE,
+        offset: items.length,
+      });
+      items = [...items, ...response.items];
       total = response.total;
     } catch (error) {
       onToast(String(error), "error");
@@ -63,7 +100,9 @@
   >
     <header class="history-head">
       <div>
-        <h2 id="visit-history-title">{t("card.historyTitle")}</h2>
+        <h2 id="visit-history-title">
+          {phase === "recent" ? t("card.visitsTitle") : t("card.historyTitle")}
+        </h2>
         <p class="muted history-subtitle">
           <span>{studentName}</span>
           <span>{t("card.historyTotal", { count: total })}</span>
@@ -139,13 +178,24 @@
       </table>
     </div>
 
-    {#if items.length < total}
+    {#if phase === "recent" && total > items.length}
       <div class="history-foot">
         <button
           type="button"
           class="btn btn-secondary"
           disabled={loading}
-          onclick={() => void load(false)}
+          onclick={() => void openFullHistory()}
+        >
+          {t("card.fullHistory")}
+        </button>
+      </div>
+    {:else if phase === "full" && items.length < total}
+      <div class="history-foot">
+        <button
+          type="button"
+          class="btn btn-secondary"
+          disabled={loading}
+          onclick={() => void loadMore()}
         >
           {loading ? t("common.loading") : t("journal.loadMore")}
         </button>

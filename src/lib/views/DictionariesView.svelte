@@ -236,6 +236,15 @@
     {visible}
     {onToast}
   />
+
+  <DictionaryCard
+    kind="vaccination"
+    title={t("dict.vaccinations")}
+    hint={t("dict.vaccinationsHint")}
+    emptyText={t("dict.vaccinationsEmpty")}
+    {visible}
+    {onToast}
+  />
 </div>
 
 {#if studentsOpen}

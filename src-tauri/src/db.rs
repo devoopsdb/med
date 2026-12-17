@@ -22,7 +22,7 @@ PRAGMA busy_timeout = 5000;
 
 /// Текущая версия схемы. Её повышают вместе с шагом в `MIGRATIONS`: данные
 /// старых баз переводятся шагами, а не пересозданием таблиц.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// Имя файла базы. Резервные копии кладутся рядом с ним же.
 pub const DB_FILE: &str = "medlog.db";
@@ -31,9 +31,10 @@ pub const DB_FILE: &str = "medlog.db";
 /// базу. Шаги применяются подряд и в одной транзакции; каждый новый
 /// `SCHEMA_VERSION` обязан получить свой шаг, иначе данные старых баз некуда
 /// денуть.
-pub const MIGRATIONS: &[(i64, &str)] = &[(
-    4,
-    r#"
+pub const MIGRATIONS: &[(i64, &str)] = &[
+    (
+        4,
+        r#"
 ALTER TABLE students ADD COLUMN birth_date TEXT;
 ALTER TABLE students ADD COLUMN grade_id INTEGER REFERENCES grades(id) ON DELETE RESTRICT;
 ALTER TABLE students ADD COLUMN comment TEXT;
@@ -67,7 +68,46 @@ CREATE TABLE IF NOT EXISTS student_allergies (
 CREATE INDEX IF NOT EXISTS idx_student_illnesses_illness_id ON student_illnesses(illness_id);
 CREATE INDEX IF NOT EXISTS idx_student_allergies_allergy_id ON student_allergies(allergy_id);
 "#,
-)];
+    ),
+    (
+        5,
+        r#"
+CREATE TABLE IF NOT EXISTS vaccinations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    name_norm TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS student_vaccinations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    vaccination_id INTEGER NOT NULL REFERENCES vaccinations(id) ON DELETE RESTRICT,
+    performed_on TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_student_vaccinations_student_id ON student_vaccinations(student_id);
+CREATE INDEX IF NOT EXISTS idx_student_vaccinations_vaccination_id ON student_vaccinations(vaccination_id);
+"#,
+    ),
+    (
+        6,
+        r#"
+UPDATE students
+SET grade_id = (
+    SELECT d.grade_id
+    FROM dispensings d
+    WHERE d.student_id = students.id
+    ORDER BY d.issued_at DESC, d.created_at DESC, d.id DESC
+    LIMIT 1
+)
+WHERE grade_id IS NULL
+  AND EXISTS (SELECT 1 FROM dispensings d WHERE d.student_id = students.id);
+
+ALTER TABLE dispensings DROP COLUMN grade_id;
+"#,
+    ),
+];
 
 /// Версии, выпущенные до появления миграций: их шагов не существует, раскладка
 /// таблиц другая. Такие базы пересоздаются, но только после копии файла.
@@ -137,13 +177,19 @@ CREATE TABLE IF NOT EXISTS allergies (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime'))
 );
 
+CREATE TABLE IF NOT EXISTS vaccinations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    name_norm TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime'))
+);
+
 CREATE TABLE IF NOT EXISTS dispensings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
     issued_at TEXT NOT NULL,
     diagnosis_id INTEGER REFERENCES diagnoses(id) ON DELETE RESTRICT,
     note_id INTEGER REFERENCES notes(id) ON DELETE RESTRICT,
-    grade_id INTEGER NOT NULL REFERENCES grades(id) ON DELETE RESTRICT,
     temperature REAL CHECK (temperature IS NULL OR (temperature >= 30.0 AND temperature <= 45.0)),
     sent_home INTEGER NOT NULL DEFAULT 0 CHECK (sent_home IN (0, 1)),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime')),
@@ -175,12 +221,21 @@ CREATE TABLE IF NOT EXISTS student_allergies (
     PRIMARY KEY (student_id, allergy_id)
 ) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS student_vaccinations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    vaccination_id INTEGER NOT NULL REFERENCES vaccinations(id) ON DELETE RESTRICT,
+    performed_on TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_dispensings_issued_at ON dispensings(issued_at);
 CREATE INDEX IF NOT EXISTS idx_dispensings_student_id ON dispensings(student_id);
 CREATE INDEX IF NOT EXISTS idx_dispensing_medications_medication ON dispensing_medications(medication_id);
 CREATE INDEX IF NOT EXISTS idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
 CREATE INDEX IF NOT EXISTS idx_student_illnesses_illness_id ON student_illnesses(illness_id);
 CREATE INDEX IF NOT EXISTS idx_student_allergies_allergy_id ON student_allergies(allergy_id);
+CREATE INDEX IF NOT EXISTS idx_student_vaccinations_student_id ON student_vaccinations(student_id);
+CREATE INDEX IF NOT EXISTS idx_student_vaccinations_vaccination_id ON student_vaccinations(vaccination_id);
 "#;
 
 fn user_tables(conn: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -219,7 +274,7 @@ fn reset_schema(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Таблицы справочников: таблица, колонка текста, колонка ключа.
-const NORM_COLUMNS: [(&str, &str, &str); 8] = [
+const NORM_COLUMNS: [(&str, &str, &str); 9] = [
     ("students", "full_name", "full_name_norm"),
     ("medications", "name", "name_norm"),
     ("diagnoses", "name", "name_norm"),
@@ -228,6 +283,7 @@ const NORM_COLUMNS: [(&str, &str, &str); 8] = [
     ("first_aid_actions", "name", "name_norm"),
     ("illnesses", "name", "name_norm"),
     ("allergies", "name", "name_norm"),
+    ("vaccinations", "name", "name_norm"),
 ];
 
 /// Приводит сохранённые ключи сравнения к действующим правилам нормализации.
@@ -562,6 +618,8 @@ CREATE INDEX idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
             "allergies",
             "student_illnesses",
             "student_allergies",
+            "vaccinations",
+            "student_vaccinations",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -589,6 +647,8 @@ CREATE INDEX idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
             "idx_dfa_first_aid_id",
             "idx_student_illnesses_illness_id",
             "idx_student_allergies_allergy_id",
+            "idx_student_vaccinations_student_id",
+            "idx_student_vaccinations_vaccination_id",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -617,7 +677,7 @@ CREATE INDEX idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
         conn.execute("INSERT INTO grades (name,name_norm) VALUES ('7А','7а')", [])
             .unwrap();
         conn.execute(
-            "INSERT INTO dispensings (student_id, grade_id, issued_at) VALUES (1,1,'2026-12-10T09:15:00')",
+            "INSERT INTO dispensings (student_id, issued_at) VALUES (1,'2026-12-10T09:15:00')",
             [],
         )
         .unwrap();
@@ -779,7 +839,7 @@ CREATE INDEX idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
 
         let conn = open_database(&path, Lang::Ru).unwrap();
 
-        assert_eq!(schema_version(&conn).unwrap(), 4);
+        assert_eq!(schema_version(&conn).unwrap(), 6);
         let name: String = conn
             .query_row("SELECT full_name FROM students WHERE id = 1", [], |row| {
                 row.get(0)
@@ -806,13 +866,15 @@ CREATE INDEX idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        assert!(birth.is_none() && grade.is_none() && comment.is_none());
+        assert!(birth.is_none() && grade == Some(1) && comment.is_none());
 
         for table in [
             "illnesses",
             "allergies",
             "student_illnesses",
             "student_allergies",
+            "vaccinations",
+            "student_vaccinations",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -833,6 +895,125 @@ CREATE INDEX idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
     }
 
     #[test]
+    fn version_4_database_migrates_to_5_and_keeps_card_data() {
+        let dir = temp_dir("migrate-v4");
+        let path = dir.join(DB_FILE);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(V3_SCHEMA).unwrap();
+            let step4 = MIGRATIONS
+                .iter()
+                .find(|(version, _)| *version == 4)
+                .unwrap()
+                .1;
+            conn.execute_batch(step4).unwrap();
+            conn.pragma_update(None, "user_version", 4).unwrap();
+            conn.execute_batch(
+                "INSERT INTO grades (name, name_norm) VALUES ('7А', '7а');
+                 INSERT INTO students (full_name, full_name_norm, birth_date, grade_id, comment)
+                     VALUES ('Иван Иванов', 'иван иванов', '2012-05-10', 1, 'Комментарий');",
+            )
+            .unwrap();
+        }
+
+        let conn = open_database(&path, Lang::Ru).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), 6);
+        let (birth, grade, comment): (Option<String>, Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT birth_date, grade_id, comment FROM students WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(birth.as_deref(), Some("2012-05-10"));
+        assert_eq!(grade, Some(1));
+        assert_eq!(comment.as_deref(), Some("Комментарий"));
+
+        for table in ["vaccinations", "student_vaccinations"] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing table {table}");
+        }
+
+        let backups = backup_files(&dir);
+        assert_eq!(backups.len(), 1, "перед миграцией снята копия");
+        let old = Connection::open(&backups[0]).unwrap();
+        assert_eq!(schema_version(&old).unwrap(), 4, "копия хранит версию 4");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn version_5_database_migrates_to_6_and_moves_grade_to_student() {
+        let dir = temp_dir("migrate-v5");
+        let path = dir.join(DB_FILE);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(V3_SCHEMA).unwrap();
+            for target in [4, 5] {
+                let step = MIGRATIONS
+                    .iter()
+                    .find(|(version, _)| *version == target)
+                    .unwrap()
+                    .1;
+                conn.execute_batch(step).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 5).unwrap();
+            conn.execute_batch(
+                "INSERT INTO grades (name, name_norm) VALUES ('7А', '7а');
+                 INSERT INTO students (full_name, full_name_norm) VALUES ('Иван Иванов', 'иван иванов');
+                 INSERT INTO medications (name, name_norm) VALUES ('Анальгин', 'анальгин');
+                 INSERT INTO dispensings (student_id, grade_id, issued_at)
+                     VALUES (1, 1, '2026-12-10T09:15:00');
+                 INSERT INTO dispensing_medications (dispensing_id, medication_id, quantity)
+                     VALUES (1, 1, 2);",
+            )
+            .unwrap();
+        }
+
+        let conn = open_database(&path, Lang::Ru).unwrap();
+
+        assert_eq!(schema_version(&conn).unwrap(), 6);
+        let grade: Option<i64> = conn
+            .query_row("SELECT grade_id FROM students WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(grade, Some(1), "класс перенесён в карточку ученика");
+        let grade_column: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('dispensings') WHERE name = 'grade_id'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(grade_column, 0, "в визите больше нет отдельного класса");
+        let visits: i64 = conn
+            .query_row("SELECT COUNT(*) FROM dispensings", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(visits, 1);
+        let medications: i64 = conn
+            .query_row("SELECT COUNT(*) FROM dispensing_medications", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(medications, 1, "связи визита сохраняются");
+
+        let backups = backup_files(&dir);
+        assert_eq!(backups.len(), 1, "перед миграцией снята копия");
+        let old = Connection::open(&backups[0]).unwrap();
+        assert_eq!(schema_version(&old).unwrap(), 5, "копия хранит версию 5");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn migrations_run_in_order_and_keep_rows() {
         let conn = open_memory();
         conn.execute(
@@ -842,28 +1023,28 @@ CREATE INDEX idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
         .unwrap();
 
         let steps: &[(i64, &str)] = &[
-            (5, "ALTER TABLE students ADD COLUMN nick TEXT;"),
-            (6, "UPDATE students SET nick = 'vanya';"),
+            (7, "ALTER TABLE students ADD COLUMN nick TEXT;"),
+            (8, "UPDATE students SET nick = 'vanya';"),
         ];
 
-        run_migrations(&conn, steps, SCHEMA_VERSION, 6).unwrap();
+        run_migrations(&conn, steps, SCHEMA_VERSION, 8).unwrap();
 
         let nick: String = conn
             .query_row("SELECT nick FROM students", [], |row| row.get(0))
             .unwrap();
         assert_eq!(nick, "vanya");
-        assert_eq!(schema_version(&conn).unwrap(), 6);
+        assert_eq!(schema_version(&conn).unwrap(), 8);
     }
 
     #[test]
     fn failed_migration_rolls_back_everything() {
         let conn = open_memory();
         let steps: &[(i64, &str)] = &[
-            (5, "ALTER TABLE students ADD COLUMN nick TEXT;"),
-            (6, "ALTER TABLE missing_table ADD COLUMN x TEXT;"),
+            (7, "ALTER TABLE students ADD COLUMN nick TEXT;"),
+            (8, "ALTER TABLE missing_table ADD COLUMN x TEXT;"),
         ];
 
-        let error = run_migrations(&conn, steps, SCHEMA_VERSION, 6).unwrap_err();
+        let error = run_migrations(&conn, steps, SCHEMA_VERSION, 8).unwrap_err();
 
         assert!(error.contains("missing_table"), "{error}");
         assert_eq!(
@@ -884,9 +1065,9 @@ CREATE INDEX idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
     #[test]
     fn missing_migration_step_is_reported() {
         let conn = open_memory();
-        let steps: &[(i64, &str)] = &[(6, "SELECT 1;")];
+        let steps: &[(i64, &str)] = &[(8, "SELECT 1;")];
 
-        let error = run_migrations(&conn, steps, SCHEMA_VERSION, 6).unwrap_err();
+        let error = run_migrations(&conn, steps, SCHEMA_VERSION, 8).unwrap_err();
 
         assert!(error.contains("нет шага миграции"), "{error}");
         assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
@@ -981,8 +1162,10 @@ CREATE INDEX idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
     #[test]
     fn delete_restrict_blocks_referenced_student() {
         let conn = open_memory();
+        conn.execute("INSERT INTO grades (name,name_norm) VALUES ('7А','7а')", [])
+            .unwrap();
         conn.execute(
-            "INSERT INTO students (full_name,full_name_norm) VALUES ('Иван Иванов','иван иванов')",
+            "INSERT INTO students (full_name,full_name_norm,grade_id) VALUES ('Иван Иванов','иван иванов',1)",
             [],
         )
         .unwrap();
@@ -991,10 +1174,8 @@ CREATE INDEX idx_dfa_first_aid_id ON dispensing_first_aid(first_aid_id);
             [],
         )
         .unwrap();
-        conn.execute("INSERT INTO grades (name,name_norm) VALUES ('7А','7а')", [])
-            .unwrap();
         conn.execute(
-            "INSERT INTO dispensings (student_id,grade_id,issued_at) VALUES (1,1,'2026-12-10T09:15:00')",
+            "INSERT INTO dispensings (student_id,issued_at) VALUES (1,'2026-12-10T09:15:00')",
             [],
         )
         .unwrap();

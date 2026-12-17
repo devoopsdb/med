@@ -141,6 +141,18 @@ messages! {
         "Doğum tarixi gələcəkdə ola bilməz",
         "Дата рождения не может быть в будущем",
         "Date of birth cannot be in the future";
+    VaccinationNameRequired =>
+        "Peyvəndin adını göstərin",
+        "Укажите название прививки",
+        "Enter the vaccination name";
+    VaccinationDateInvalid =>
+        "Peyvənd tarixi düzgün deyil",
+        "Некорректная дата прививки",
+        "Invalid vaccination date";
+    VaccinationDateFuture =>
+        "Peyvənd tarixi gələcəkdə ola bilməz",
+        "Дата прививки не может быть в будущем",
+        "Vaccination date cannot be in the future";
 
     // --- Ненайденные записи и дубли ---------------------------------------
     RecordNotFound =>
@@ -191,6 +203,10 @@ messages! {
         "Bu dəyər artıq allergiyalar lüğətində mövcuddur",
         "Такое значение уже существует в справочнике аллергий",
         "This value already exists in the allergies dictionary";
+    ValueExistsVaccination =>
+        "Bu dəyər artıq peyvəndlər lüğətində mövcuddur",
+        "Такое значение уже существует в справочнике прививок",
+        "This value already exists in the vaccinations dictionary";
     StudentInUse =>
         "Şagirdi silmək mümkün deyil: verilmə jurnalında əlaqəli qeydlər var",
         "Невозможно удалить ученика: есть связанные записи в журнале выдач",

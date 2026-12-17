@@ -11,6 +11,7 @@ fn usage_count_expr(kind: DictKind) -> &'static str {
         DictKind::Diagnosis | DictKind::Note | DictKind::Grade => "COUNT(u.id)",
         DictKind::FirstAid => "COUNT(u.dispensing_id)",
         DictKind::Illness | DictKind::Allergy => "COUNT(u.student_id)",
+        DictKind::Vaccination => "COUNT(u.id)",
     }
 }
 
@@ -20,10 +21,11 @@ fn usage_join(kind: DictKind) -> &'static str {
     match kind {
         DictKind::Diagnosis => "LEFT JOIN dispensings u ON u.diagnosis_id = t.id",
         DictKind::Note => "LEFT JOIN dispensings u ON u.note_id = t.id",
-        DictKind::Grade => "LEFT JOIN (SELECT grade_id AS id FROM dispensings UNION ALL SELECT grade_id FROM students WHERE grade_id IS NOT NULL) u ON u.id = t.id",
+        DictKind::Grade => "LEFT JOIN students u ON u.grade_id = t.id",
         DictKind::FirstAid => "LEFT JOIN dispensing_first_aid u ON u.first_aid_id = t.id",
         DictKind::Illness => "LEFT JOIN student_illnesses u ON u.illness_id = t.id",
         DictKind::Allergy => "LEFT JOIN student_allergies u ON u.allergy_id = t.id",
+        DictKind::Vaccination => "LEFT JOIN student_vaccinations u ON u.vaccination_id = t.id",
     }
 }
 
@@ -129,7 +131,11 @@ pub fn search_dict_core(
     match kind {
         DictKind::Grade => rows.sort_by_key(|(name, ..)| grade_key(&normalize_key(name))),
         DictKind::FirstAid => rows.sort_by_key(|(_, id, ..)| *id),
-        DictKind::Diagnosis | DictKind::Note | DictKind::Illness | DictKind::Allergy => {
+        DictKind::Diagnosis
+        | DictKind::Note
+        | DictKind::Illness
+        | DictKind::Allergy
+        | DictKind::Vaccination => {
             rows.sort_by(|a, b| {
                 a.3.cmp(&b.3)
                     .then_with(|| b.2.cmp(&a.2))
@@ -180,7 +186,11 @@ pub fn list_dict_rows_core(
             items.sort_by_key(|item| grade_key(&normalize_key(&item.name)));
         }
         DictKind::FirstAid => items.sort_by_key(|item| item.id),
-        DictKind::Diagnosis | DictKind::Note | DictKind::Illness | DictKind::Allergy => {
+        DictKind::Diagnosis
+        | DictKind::Note
+        | DictKind::Illness
+        | DictKind::Allergy
+        | DictKind::Vaccination => {
             items.sort_by(|a, b| az_compare(&a.name, &b.name));
         }
     }
@@ -253,6 +263,7 @@ pub fn update_dict_core(
                 DictKind::FirstAid => Key::ValueExistsFirstAid,
                 DictKind::Illness => Key::ValueExistsIllness,
                 DictKind::Allergy => Key::ValueExistsAllergy,
+                DictKind::Vaccination => Key::ValueExistsVaccination,
             },
         )
         .to_string());
@@ -450,8 +461,7 @@ mod tests {
         assert_eq!(rows[0].usage_count, 1);
 
         conn.execute(
-            "INSERT INTO dispensings (student_id, grade_id, issued_at)
-             VALUES (1, ?1, '2026-12-10T09:15:00')",
+            "INSERT INTO students (full_name, full_name_norm, grade_id) VALUES ('Пётр Петров','пётр петров',?1)",
             params![grade],
         )
         .unwrap();
@@ -460,6 +470,59 @@ mod tests {
 
         let error = delete_dict_core(Lang::Az, &conn, DictKind::Grade, grade).unwrap_err();
         assert!(error.contains("istifadə olunur"), "{error}");
+    }
+
+    #[test]
+    fn vaccination_dictionary_usage_and_sort() {
+        let mut conn = open_memory();
+        let tx = conn.transaction().unwrap();
+        let bcg = find_or_create_dict(Lang::Az, &tx, DictKind::Vaccination, "BCG")
+            .unwrap()
+            .unwrap();
+        let free = find_or_create_dict(Lang::Az, &tx, DictKind::Vaccination, "АКДС")
+            .unwrap()
+            .unwrap();
+        tx.commit().unwrap();
+
+        conn.execute(
+            "INSERT INTO students (full_name, full_name_norm) VALUES ('Иван Иванов','иван иванов')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO student_vaccinations (student_id, vaccination_id, performed_on)
+             VALUES (1, ?1, '2012-05-10')",
+            params![bcg],
+        )
+        .unwrap();
+
+        let rows = list_dict_rows_core(Lang::Az, &conn, DictKind::Vaccination).unwrap();
+        assert_eq!(
+            rows.iter().find(|row| row.id == bcg).unwrap().usage_count,
+            1
+        );
+        assert_eq!(
+            rows.iter().find(|row| row.id == free).unwrap().usage_count,
+            0
+        );
+        let names: Vec<String> = rows.into_iter().map(|row| row.name).collect();
+        assert_eq!(names, vec!["BCG", "АКДС"]);
+
+        update_dict_core(Lang::Az, &conn, DictKind::Vaccination, bcg, "BCG-2").unwrap();
+        let renamed: String = conn
+            .query_row(
+                "SELECT v.name FROM student_vaccinations sv
+                 JOIN vaccinations v ON v.id = sv.vaccination_id
+                 WHERE sv.student_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(renamed, "BCG-2");
+
+        let error = delete_dict_core(Lang::Az, &conn, DictKind::Vaccination, bcg).unwrap_err();
+        assert!(error.contains("istifadə olunur"), "{error}");
+        delete_dict_core(Lang::Az, &conn, DictKind::Vaccination, free).unwrap();
     }
 
     #[test]
@@ -522,8 +585,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO dispensings (student_id, grade_id, diagnosis_id, issued_at)
-             VALUES (1,1,?1,'2026-12-10T09:15:00')",
+            "INSERT INTO dispensings (student_id, diagnosis_id, issued_at)
+             VALUES (1,?1,'2026-12-10T09:15:00')",
             params![used],
         )
         .unwrap();
@@ -584,8 +647,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO dispensings (student_id, grade_id, diagnosis_id, issued_at)
-             VALUES (1,1,?1,'2026-12-10T09:15:00')",
+            "INSERT INTO dispensings (student_id, diagnosis_id, issued_at)
+             VALUES (1,?1,'2026-12-10T09:15:00')",
             params![diagnosis],
         )
         .unwrap();

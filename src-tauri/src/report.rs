@@ -209,7 +209,8 @@ fn query_grades(
                COUNT(DISTINCT d.id) AS cnt
         FROM dispensings d
         LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d.id
-        JOIN grades gr ON gr.id = d.grade_id
+        JOIN students s ON s.id = d.student_id
+        JOIN grades gr ON gr.id = s.grade_id
         {RANGE_WHERE}
         GROUP BY gr.id
         ORDER BY cnt DESC, total_quantity DESC, gr.name ASC
@@ -656,7 +657,7 @@ pub fn journal_for_range(
         r#"
         SELECT d.issued_at, s.full_name, COALESCE(m.name, '') AS medication_name,
                COALESCE(dm.quantity, 0) AS quantity,
-               gr.name AS grade_name, d.temperature, d.sent_home,
+               COALESCE(gr.name, '') AS grade_name, d.temperature, d.sent_home,
                dg.name AS diagnosis_name,
                COALESCE((
                    SELECT group_concat(fa_name, ', ')
@@ -672,7 +673,7 @@ pub fn journal_for_range(
         LEFT JOIN dispensing_medications dm ON dm.dispensing_id = d.id
         JOIN students s ON s.id = d.student_id
         LEFT JOIN medications m ON m.id = dm.medication_id
-        JOIN grades gr ON gr.id = d.grade_id
+        LEFT JOIN grades gr ON gr.id = s.grade_id
         LEFT JOIN diagnoses dg ON dg.id = d.diagnosis_id
         {RANGE_WHERE}
         ORDER BY d.issued_at DESC, d.created_at DESC, d.id DESC, dm.medication_id

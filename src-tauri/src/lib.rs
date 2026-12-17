@@ -58,6 +58,8 @@ pub fn run() {
             commands::create_student,
             commands::get_student_card,
             commands::update_student_card,
+            commands::list_student_cards,
+            commands::find_student_card,
             commands::search_dictionary,
             commands::list_dictionary,
             commands::rename_dictionary_entry,

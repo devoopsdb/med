@@ -43,29 +43,29 @@ beforeEach(() => {
   api.listDispensings.mockReset();
   api.listDispensings.mockResolvedValue({
     items: [
-      visit(2, "2026-12-12T10:00:00", { sent_home: true }),
+      visit(3, "2026-12-12T10:00:00", { sent_home: true }),
+      visit(2, "2026-12-11T10:00:00"),
       visit(1, "2026-12-10T10:00:00"),
     ],
-    total: 2,
+    total: 5,
   });
 });
 
 describe("StudentVisitHistoryModal", () => {
-  it("показывает таблицу всех визитов ученика", async () => {
+  it("показывает короткий список последних визитов", async () => {
     renderModal();
 
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toBeTruthy();
+    expect(await screen.findByRole("dialog")).toBeTruthy();
     await waitFor(() =>
       expect(api.listDispensings).toHaveBeenCalledWith({
         student_id: 1,
-        limit: 50,
+        limit: 3,
         offset: 0,
       }),
     );
-    expect(screen.getByRole("heading", { name: "История визитов" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Визиты" })).toBeTruthy();
     expect(screen.getByText("Иван Иванов")).toBeTruthy();
-    expect(await screen.findByText("Всего визитов: 2")).toBeTruthy();
+    expect(await screen.findByText("Всего визитов: 5")).toBeTruthy();
     for (const header of [
       "Дата и время",
       "Лекарства",
@@ -76,28 +76,81 @@ describe("StudentVisitHistoryModal", () => {
     ]) {
       expect(screen.getByRole("columnheader", { name: header })).toBeTruthy();
     }
-    const rows = screen.getAllByRole("row");
-    expect(rows).toHaveLength(3);
+    expect(screen.getAllByRole("row")).toHaveLength(4);
     expect(screen.getByText("12.12.2026 10:00")).toBeTruthy();
-    expect(screen.getAllByText("Анальгин × 2")).toHaveLength(2);
-    expect(screen.getAllByText("Холод")).toHaveLength(2);
-    expect(screen.getAllByText("ОРВИ")).toHaveLength(2);
-    expect(screen.getAllByText("Покой")).toHaveLength(2);
+    expect(screen.getAllByText("Анальгин × 2")).toHaveLength(3);
+    expect(screen.getAllByText("Холод")).toHaveLength(3);
+    expect(screen.getAllByText("ОРВИ")).toHaveLength(3);
+    expect(screen.getAllByText("Покой")).toHaveLength(3);
     expect(screen.getByRole("img", { name: "Домой" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Вся история визитов" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Показать ещё" })).toBeNull();
   });
 
-  it("догружает следующую порцию по кнопке «Показать ещё»", async () => {
+  it("не показывает кнопку полной истории, если визитов не больше трёх", async () => {
+    api.listDispensings.mockResolvedValue({
+      items: [visit(2, "2026-12-11T10:00:00"), visit(1, "2026-12-10T10:00:00")],
+      total: 2,
+    });
+    renderModal();
+    await screen.findByText("11.12.2026 10:00");
+
+    expect(screen.queryByRole("button", { name: "Вся история визитов" })).toBeNull();
+  });
+
+  it("раскрывает полную историю визитов по кнопке", async () => {
     api.listDispensings
       .mockResolvedValueOnce({
-        items: [visit(3, "2026-12-13T10:00:00"), visit(2, "2026-12-12T10:00:00")],
-        total: 3,
+        items: [
+          visit(3, "2026-12-12T10:00:00"),
+          visit(2, "2026-12-11T10:00:00"),
+          visit(1, "2026-12-10T10:00:00"),
+        ],
+        total: 5,
       })
       .mockResolvedValueOnce({
-        items: [visit(1, "2026-12-10T10:00:00")],
-        total: 3,
+        items: [
+          visit(5, "2026-12-14T10:00:00"),
+          visit(4, "2026-12-13T10:00:00"),
+          visit(3, "2026-12-12T10:00:00"),
+          visit(2, "2026-12-11T10:00:00"),
+          visit(1, "2026-12-10T10:00:00"),
+        ],
+        total: 5,
       });
     renderModal();
-    await screen.findByText("13.12.2026 10:00");
+    await screen.findByText("12.12.2026 10:00");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Вся история визитов" }));
+
+    await waitFor(() =>
+      expect(api.listDispensings).toHaveBeenLastCalledWith({
+        student_id: 1,
+        limit: 50,
+        offset: 0,
+      }),
+    );
+    expect(await screen.findByRole("heading", { name: "История визитов" })).toBeTruthy();
+    expect(await screen.findByText("14.12.2026 10:00")).toBeTruthy();
+    expect(screen.getAllByRole("row")).toHaveLength(6);
+    expect(screen.queryByRole("button", { name: "Вся история визитов" })).toBeNull();
+  });
+
+  it("догружает следующую порцию в полной истории", async () => {
+    const makeVisits = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        visit(from - index, "2026-12-10T10:00:00"),
+      );
+    api.listDispensings
+      .mockResolvedValueOnce({ items: makeVisits(55, 3), total: 55 })
+      .mockResolvedValueOnce({ items: makeVisits(55, 50), total: 55 })
+      .mockResolvedValueOnce({ items: makeVisits(5, 5), total: 55 });
+    renderModal();
+    await screen.findByText("Всего визитов: 55");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Вся история визитов" }));
+    expect(await screen.findByRole("button", { name: "Показать ещё" })).toBeTruthy();
+    expect(screen.getAllByRole("row")).toHaveLength(51);
 
     await fireEvent.click(screen.getByRole("button", { name: "Показать ещё" }));
 
@@ -105,11 +158,10 @@ describe("StudentVisitHistoryModal", () => {
       expect(api.listDispensings).toHaveBeenLastCalledWith({
         student_id: 1,
         limit: 50,
-        offset: 2,
+        offset: 50,
       }),
     );
-    expect(await screen.findByText("10.12.2026 10:00")).toBeTruthy();
-    expect(screen.getAllByRole("row")).toHaveLength(4);
+    await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(56));
     expect(screen.queryByRole("button", { name: "Показать ещё" })).toBeNull();
   });
 
