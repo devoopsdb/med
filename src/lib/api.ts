@@ -50,6 +50,7 @@ export interface DispensingRecord {
 export interface DispensingFilter {
   search?: string;
   sent_home?: boolean;
+  student_id?: number;
   limit?: number;
   offset?: number;
 }
@@ -65,6 +66,32 @@ export interface StudentSummary {
   dispensing_count: number;
   total_quantity: number;
   created_at: string;
+}
+
+export interface StudentCard {
+  student_id: number;
+  full_name: string;
+  birth_date: string | null;
+  grade_name: string | null;
+  comment: string | null;
+  illnesses: string[];
+  allergies: string[];
+  vaccinations: StudentVaccination[];
+}
+
+export interface StudentVaccination {
+  name: string;
+  performed_on: string | null;
+}
+
+export interface SaveStudentCardInput {
+  full_name: string;
+  birth_date?: string | null;
+  grade?: string;
+  comment?: string | null;
+  illnesses?: string[];
+  allergies?: string[];
+  vaccinations?: StudentVaccination[];
 }
 
 export interface MedicationSummary {
@@ -151,7 +178,14 @@ export interface ReportPayload {
   hour_activity: HourPoint[];
 }
 
-export type DictKind = "diagnosis" | "note" | "grade" | "first_aid";
+export type DictKind =
+  | "diagnosis"
+  | "note"
+  | "grade"
+  | "first_aid"
+  | "illness"
+  | "allergy"
+  | "vaccination";
 
 export interface DictionaryRow {
   id: number;
@@ -190,6 +224,21 @@ export const updateStudent = (id: number, fullName: string) =>
   invoke<StudentSummary>("update_student", { id, fullName });
 
 export const deleteStudent = (id: number) => invoke<void>("delete_student", { id });
+
+export const createStudent = (input: SaveStudentCardInput) =>
+  invoke<StudentCard>("create_student", { input });
+
+export const getStudentCard = (studentId: number) =>
+  invoke<StudentCard>("get_student_card", { studentId });
+
+export const updateStudentCard = (studentId: number, input: SaveStudentCardInput) =>
+  invoke<StudentCard>("update_student_card", { studentId, input });
+
+export const listStudentCards = (search?: string) =>
+  invoke<StudentCard[]>("list_student_cards", { search: search || null });
+
+export const findStudentCard = (fullName: string) =>
+  invoke<StudentCard | null>("find_student_card", { fullName });
 
 export const listMedications = (search?: string) =>
   invoke<MedicationSummary[]>("list_medications", { search: search || null });

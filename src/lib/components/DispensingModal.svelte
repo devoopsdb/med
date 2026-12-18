@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import AutocompleteInput from "./AutocompleteInput.svelte";
   import ChipListInput from "./ChipListInput.svelte";
   import DateTimeField from "./DateTimeField.svelte";
   import DictionaryField from "./DictionaryField.svelte";
   import MedicationListInput from "./MedicationListInput.svelte";
+  import StudentCardForm from "./StudentCardForm.svelte";
   import {
     createDispensing,
+    findStudentCard,
     searchDictionary,
     searchMedications,
     searchStudents,
@@ -14,6 +16,7 @@
     type CreateDispensingInput,
     type CreateMedicationLine,
     type DispensingRecord,
+    type StudentCard,
   } from "../api";
   import { combineDateTime, nowTimeHm, splitIssued, todayIso } from "../dates";
   import { formatTemperature, t } from "../i18n/index.svelte";
@@ -82,6 +85,91 @@
   let firstAidDraft = $state("");
   let errors = $state<FieldErrors>({});
   let saving = $state(false);
+  let lookupTimer: ReturnType<typeof setTimeout> | undefined;
+  let lookupSeq = 0;
+  let cardModalMode = $state<"create" | "edit" | null>(null);
+  let cardModalCard = $state<StudentCard | undefined>(undefined);
+  let cardLookupBusy = $state(false);
+
+  onDestroy(() => {
+    if (lookupTimer) clearTimeout(lookupTimer);
+  });
+
+  async function lookupStudentCard(name: string) {
+    const query = name.trim();
+    if (!query) return;
+    const seq = ++lookupSeq;
+    try {
+      const found = await findStudentCard(query);
+      if (seq !== lookupSeq || !found) return;
+      if (found.grade_name) grade = found.grade_name;
+    } catch {
+      // Подсказка класса не должна мешать заполнению формы.
+    }
+  }
+
+  function handleNameInput(value: string) {
+    fullName = value;
+    if (lookupTimer) clearTimeout(lookupTimer);
+    lookupTimer = setTimeout(() => void lookupStudentCard(value), 250);
+  }
+
+  function handleNameSelect(value: string) {
+    fullName = value;
+    if (lookupTimer) clearTimeout(lookupTimer);
+    void lookupStudentCard(value);
+  }
+
+  async function openStudentCard() {
+    if (cardLookupBusy) return;
+    const query = fullName.trim().replace(/\s+/g, " ");
+    if (!query) {
+      errors = { ...errors, full: t("form.errName") };
+      document.getElementById("modal-full-name")?.focus();
+      return;
+    }
+    cardLookupBusy = true;
+    try {
+      const existing = await findStudentCard(query);
+      const draftGrade = grade.trim();
+      if (existing) {
+        cardModalCard = {
+          ...existing,
+          grade_name: existing.grade_name ?? (draftGrade || null),
+        };
+        cardModalMode = "edit";
+      } else {
+        cardModalCard = {
+          student_id: 0,
+          full_name: query,
+          birth_date: null,
+          grade_name: draftGrade || null,
+          comment: null,
+          illnesses: [],
+          allergies: [],
+          vaccinations: [],
+        };
+        cardModalMode = "create";
+      }
+    } catch (error) {
+      onToast(String(error), "error");
+    } finally {
+      cardLookupBusy = false;
+    }
+  }
+
+  function closeCardModal() {
+    cardModalMode = null;
+    cardModalCard = undefined;
+  }
+
+  function handleCardSaved(saved: StudentCard) {
+    if (lookupTimer) clearTimeout(lookupTimer);
+    fullName = saved.full_name;
+    grade = saved.grade_name ?? "";
+    errors = {};
+    closeCardModal();
+  }
 
   const normalize = (value: string) =>
     value.trim().replace(/\s+/g, " ").toLowerCase();
@@ -214,9 +302,20 @@
 
 <div class="overlay" role="presentation">
   <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="dispensing-modal-title">
-    <h2 id="dispensing-modal-title">
-      {mode === "edit" ? t("form.titleEdit") : t("form.titleNew")}
-    </h2>
+    <div class="modal-head">
+      <h2 id="dispensing-modal-title">
+        {mode === "edit" ? t("form.titleEdit") : t("form.titleNew")}
+      </h2>
+      <button
+        type="button"
+        class="btn btn-secondary btn-sm open-card"
+        disabled={cardLookupBusy}
+        onclick={() => void openStudentCard()}
+      >
+        <span class="glyph" aria-hidden="true">🩺</span>
+        {t("form.openMedicalCard")}
+      </button>
+    </div>
 
     <form onsubmit={submit} novalidate>
       <div class="grid">
@@ -229,7 +328,8 @@
             ariaLabel={t("field.fullName")}
             invalid={Boolean(errors.full)}
             fetchSuggestions={(query) => searchStudents(query)}
-            onInput={(value) => (fullName = value)}
+            onInput={handleNameInput}
+            onSelect={handleNameSelect}
           />
           {#if errors.full}<span class="field-error">{errors.full}</span>{/if}
         </div>
@@ -338,9 +438,68 @@
   </div>
 </div>
 
+{#if cardModalMode}
+  <div class="overlay nested-overlay" role="presentation">
+    <div
+      class="modal card card-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="card-form-title"
+    >
+      <StudentCardForm
+        mode={cardModalMode}
+        card={cardModalCard}
+        title={t("form.studentCardTitle")}
+        onSaved={handleCardSaved}
+        onCancel={closeCardModal}
+        {onToast}
+      />
+    </div>
+  </div>
+{/if}
+
 <style>
   /* Общие оверлеи, диалог и кнопки — в src/app.css; здесь только размер формы. */
   .modal {
+    width: min(720px, 100%);
+    max-height: min(88vh, 900px);
+    overflow-y: auto;
+  }
+
+  .modal-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+
+  .modal-head h2 {
+    margin: 0;
+  }
+
+  .open-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .open-card .glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    font-size: 14px;
+    line-height: 1;
+  }
+
+  .nested-overlay {
+    z-index: 70;
+  }
+
+  .card-modal {
     width: min(720px, 100%);
     max-height: min(88vh, 900px);
     overflow-y: auto;

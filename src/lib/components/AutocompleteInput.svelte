@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { floating } from "../floating";
+
   // oxlint-disable no-unused-vars -- identifiers are used from Svelte markup
   interface Props {
     value: string;
@@ -33,6 +35,7 @@
   let items = $state<string[]>([]);
   let activeIndex = $state(-1);
   let inputEl = $state<HTMLInputElement | null>(null);
+  let root: HTMLDivElement | undefined = $state();
   let requestSeq = 0;
 
   const normalizeEntry = (value: string) =>
@@ -125,11 +128,11 @@
   $effect(() => {
     if (!open || activeIndex < 0) return;
     const option = document.getElementById(`${listId}-option-${activeIndex}`);
-    option?.scrollIntoView({ block: "nearest" });
+    option?.scrollIntoView?.({ block: "nearest" });
   });
 </script>
 
-<div class="autocomplete">
+<div class="autocomplete" bind:this={root}>
   <input
     bind:this={inputEl}
     id={inputId}
@@ -157,7 +160,12 @@
     onkeydown={handleKeydown}
   />
   {#if open && items.length > 0}
-    <div class="menu" id={listId} role="listbox">
+    <div
+      class="menu"
+      id={listId}
+      role="listbox"
+      use:floating={{ anchor: root, gap: 4, maxHeight: 260, matchWidth: true }}
+    >
       {#each items as item, index (item)}
         <button
           type="button"
@@ -186,11 +194,8 @@
   }
 
   .menu {
-    position: absolute;
+    position: fixed;
     z-index: 40;
-    top: calc(100% + 4px);
-    left: 0;
-    right: 0;
     max-height: 260px;
     overflow-y: auto;
     padding: 6px;

@@ -111,3 +111,27 @@ export function formatTemperature(value: number): string {
     maximumFractionDigits: 1,
   }).format(value);
 }
+
+/** Возраст полных лет из календарной даты `YYYY-MM-DD` на локальную дату `now`. */
+export function formatAge(
+  birthDate: string | null | undefined,
+  now: Date = new Date(),
+): string {
+  if (!birthDate) return "";
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(birthDate);
+  if (!match) return "";
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  let years = now.getFullYear() - year;
+  const currentMonth = now.getMonth() + 1;
+  const beforeBirthday =
+    currentMonth < month || (currentMonth === month && now.getDate() < day);
+  if (beforeBirthday) years -= 1;
+  if (years < 0) return "";
+  return plural(years, {
+    one: t("age.one"),
+    few: t("age.few"),
+    many: t("age.many"),
+  });
+}

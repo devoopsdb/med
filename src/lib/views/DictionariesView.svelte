@@ -218,6 +218,33 @@
     {visible}
     {onToast}
   />
+
+  <DictionaryCard
+    kind="illness"
+    title={t("dict.illnesses")}
+    hint={t("dict.illnessesHint")}
+    emptyText={t("dict.illnessesEmpty")}
+    {visible}
+    {onToast}
+  />
+
+  <DictionaryCard
+    kind="allergy"
+    title={t("dict.allergies")}
+    hint={t("dict.allergiesHint")}
+    emptyText={t("dict.allergiesEmpty")}
+    {visible}
+    {onToast}
+  />
+
+  <DictionaryCard
+    kind="vaccination"
+    title={t("dict.vaccinations")}
+    hint={t("dict.vaccinationsHint")}
+    emptyText={t("dict.vaccinationsEmpty")}
+    {visible}
+    {onToast}
+  />
 </div>
 
 {#if studentsOpen}

@@ -1,5 +1,5 @@
 use crate::i18n::{tr, tr2, Key, Lang};
-use chrono::{Local, NaiveDateTime};
+use chrono::{Local, NaiveDate, NaiveDateTime};
 
 /// Trim the value and collapse any run of whitespace into a single space.
 pub fn normalize_display(value: &str) -> String {
@@ -71,6 +71,47 @@ pub fn parse_issued_at(lang: Lang, value: &str) -> Result<String, String> {
     }
 
     Ok(parsed.format("%Y-%m-%dT%H:%M:%S").to_string())
+}
+
+/// Пустая дата допустима; иначе только `YYYY-MM-DD`, существующая календарная
+/// дата и не позже сегодняшней.
+fn parse_optional_past_date(
+    lang: Lang,
+    value: Option<&str>,
+    invalid_key: Key,
+    future_key: Key,
+) -> Result<Option<String>, String> {
+    let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let parsed = NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        .map_err(|_| tr(lang, invalid_key).to_string())?;
+    if parsed.format("%Y-%m-%d").to_string() != raw {
+        return Err(tr(lang, invalid_key).to_string());
+    }
+    if parsed > Local::now().date_naive() {
+        return Err(tr(lang, future_key).to_string());
+    }
+    Ok(Some(parsed.format("%Y-%m-%d").to_string()))
+}
+
+/// Пустая дата рождения допустима; иначе только `YYYY-MM-DD`, существующая
+/// календарная дата и не позже сегодняшней.
+pub fn validate_birth_date(lang: Lang, value: Option<&str>) -> Result<Option<String>, String> {
+    parse_optional_past_date(lang, value, Key::BirthDateInvalid, Key::BirthDateFuture)
+}
+
+/// Пустая дата прививки допустима; иначе дата не в будущем.
+pub fn validate_vaccination_date(
+    lang: Lang,
+    value: Option<&str>,
+) -> Result<Option<String>, String> {
+    parse_optional_past_date(
+        lang,
+        value,
+        Key::VaccinationDateInvalid,
+        Key::VaccinationDateFuture,
+    )
 }
 
 /// Физиологичный диапазон как защита от опечаток (`366` вместо `36.6`),
@@ -229,6 +270,76 @@ mod tests {
         assert!(validate_student(Lang::Az, "Иван Иванов").is_ok());
         assert!(validate_student(Lang::Az, "İnci Quliyeva").is_ok());
         assert!(validate_medication(Lang::Az, "  ").is_err());
+    }
+
+    #[test]
+    fn birth_date_is_optional_and_normalized() {
+        assert_eq!(validate_birth_date(Lang::Az, None).unwrap(), None);
+        assert_eq!(validate_birth_date(Lang::Az, Some("   ")).unwrap(), None);
+        assert_eq!(
+            validate_birth_date(Lang::Az, Some(" 2013-09-01 ")).unwrap(),
+            Some("2013-09-01".to_string())
+        );
+        assert_eq!(
+            validate_birth_date(Lang::Az, Some("2012-02-29")).unwrap(),
+            Some("2012-02-29".to_string())
+        );
+    }
+
+    #[test]
+    fn birth_date_rejects_invalid_and_future_dates() {
+        assert!(validate_birth_date(Lang::Az, Some("2013-02-29")).is_err());
+        assert!(validate_birth_date(Lang::Az, Some("2013-13-01")).is_err());
+        assert!(validate_birth_date(Lang::Az, Some("01.09.2013")).is_err());
+        assert!(validate_birth_date(Lang::Az, Some("2999-01-01")).is_err());
+
+        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        assert_eq!(
+            validate_birth_date(Lang::Ru, Some(&today)).unwrap(),
+            Some(today)
+        );
+    }
+
+    #[test]
+    fn birth_date_errors_follow_the_language() {
+        assert_eq!(
+            validate_birth_date(Lang::En, Some("01.09.2013")).unwrap_err(),
+            "Invalid date of birth"
+        );
+        assert_eq!(
+            validate_birth_date(Lang::Ru, Some("2999-01-01")).unwrap_err(),
+            "Дата рождения не может быть в будущем"
+        );
+    }
+
+    #[test]
+    fn vaccination_date_is_optional_and_past_only() {
+        assert_eq!(validate_vaccination_date(Lang::Az, None).unwrap(), None);
+        assert_eq!(
+            validate_vaccination_date(Lang::Az, Some("   ")).unwrap(),
+            None
+        );
+        assert_eq!(
+            validate_vaccination_date(Lang::Ru, Some(" 2012-05-10 ")).unwrap(),
+            Some("2012-05-10".to_string())
+        );
+        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        assert_eq!(
+            validate_vaccination_date(Lang::Ru, Some(&today)).unwrap(),
+            Some(today)
+        );
+    }
+
+    #[test]
+    fn vaccination_date_errors_follow_the_language() {
+        assert_eq!(
+            validate_vaccination_date(Lang::En, Some("31.02.2020")).unwrap_err(),
+            "Invalid vaccination date"
+        );
+        assert_eq!(
+            validate_vaccination_date(Lang::Ru, Some("2999-01-01")).unwrap_err(),
+            "Дата прививки не может быть в будущем"
+        );
     }
 
     #[test]

@@ -2,8 +2,9 @@ use crate::dictionaries::find_or_create_dict;
 use crate::i18n::{tr, tr1, Key, Lang};
 use crate::models::*;
 use crate::text::{
-    az_compare, normalize_display, normalize_key, parse_issued_at, validate_medication,
-    validate_quantity, validate_student, validate_temperature,
+    az_compare, normalize_display, normalize_key, parse_issued_at, validate_birth_date,
+    validate_medication, validate_quantity, validate_student, validate_temperature,
+    validate_vaccination_date,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
@@ -22,14 +23,15 @@ fn sort_suggestions(items: &mut Vec<(String, i64, i64)>) {
 pub const RECORD_SELECT: &str = r#"
 SELECT d.id, d.student_id, s.full_name,
        d.issued_at,
-       dg.name AS diagnosis_name, nt.name AS note_name, gr.name AS grade_name,
+       dg.name AS diagnosis_name, nt.name AS note_name,
+       COALESCE(gr.name, '') AS grade_name,
        d.temperature, d.sent_home,
        d.created_at, d.updated_at
 FROM dispensings d
 JOIN students s ON s.id = d.student_id
 LEFT JOIN diagnoses dg ON dg.id = d.diagnosis_id
 LEFT JOIN notes nt ON nt.id = d.note_id
-LEFT JOIN grades gr ON gr.id = d.grade_id
+LEFT JOIN grades gr ON gr.id = s.grade_id
 "#;
 
 /// Читает колонки по именам: при десятке колонок позиционные индексы
@@ -161,7 +163,7 @@ pub fn fetch_first_aid(
 
 /// Нормализует и дедуплицирует набор по нормализованному ключу, сохраняя
 /// порядок ввода.
-fn normalize_first_aid(values: &[String]) -> Vec<String> {
+fn normalize_values(values: &[String]) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for value in values {
@@ -299,7 +301,7 @@ pub fn create_dispensing_core(
     validate_grade(lang, &input.grade)?;
     let issued_at = parse_issued_at(lang, &input.issued_at)?;
     let temperature = validate_temperature(lang, input.temperature)?;
-    let first_aid = normalize_first_aid(&input.first_aid);
+    let first_aid = normalize_values(&input.first_aid);
 
     let tx = conn
         .transaction()
@@ -322,21 +324,20 @@ pub fn create_dispensing_core(
 
     tx.execute(
         "INSERT INTO dispensings
-             (student_id, issued_at,
-              diagnosis_id, note_id, grade_id, temperature, sent_home)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (student_id, issued_at, diagnosis_id, note_id, temperature, sent_home)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             student_id,
             issued_at,
             diagnosis_id,
             note_id,
-            grade_id,
             temperature,
             input.sent_home
         ],
     )
     .map_err(|e| tr1(lang, Key::ErrSaveDispensing, e))?;
     let id = tx.last_insert_rowid();
+    set_student_grade(lang, &tx, student_id, Some(grade_id))?;
     replace_medications(lang, &tx, id, &lines)?;
     replace_first_aid(lang, &tx, id, &first_aid)?;
     tx.commit()
@@ -356,7 +357,7 @@ pub fn update_dispensing_core(
     validate_grade(lang, &input.grade)?;
     let issued_at = parse_issued_at(lang, &input.issued_at)?;
     let temperature = validate_temperature(lang, input.temperature)?;
-    let first_aid = normalize_first_aid(&input.first_aid);
+    let first_aid = normalize_values(&input.first_aid);
 
     let tx = conn
         .transaction()
@@ -393,22 +394,22 @@ pub fn update_dispensing_core(
     tx.execute(
         "UPDATE dispensings
          SET student_id = ?1, issued_at = ?2,
-             diagnosis_id = ?3, note_id = ?4, grade_id = ?5,
-             temperature = ?6, sent_home = ?7,
+             diagnosis_id = ?3, note_id = ?4,
+             temperature = ?5, sent_home = ?6,
              updated_at = strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime')
-         WHERE id = ?8",
+         WHERE id = ?7",
         params![
             student_id,
             issued_at,
             diagnosis_id,
             note_id,
-            grade_id,
             temperature,
             input.sent_home,
             id
         ],
     )
     .map_err(|e| tr1(lang, Key::ErrUpdateRecord, e))?;
+    set_student_grade(lang, &tx, student_id, Some(grade_id))?;
     replace_medications(lang, &tx, id, &lines)?;
     replace_first_aid(lang, &tx, id, &first_aid)?;
     tx.commit()
@@ -438,6 +439,8 @@ pub fn list_dispensings_core(
     let offset = filter.offset.unwrap_or(0).max(0);
     let filter_active = i64::from(filter.sent_home.is_some());
     let filter_value = i64::from(filter.sent_home.unwrap_or(false));
+    let student_active = i64::from(filter.student_id.is_some());
+    let student_value = filter.student_id.unwrap_or(0);
 
     // Одно условие на выборку и на счётчик: иначе фильтры разъезжаются.
     // Наборы (лекарства и первая помощь) входят через `EXISTS`, а не через
@@ -457,17 +460,18 @@ WHERE (?1 = ''
                WHERE dfa.dispensing_id = d.id
                  AND fa.name_norm LIKE ?2 ESCAPE '\'))
 AND (?3 = 0 OR d.sent_home = ?4)
+AND (?5 = 0 OR d.student_id = ?6)
 "#;
 
     let list_sql = format!(
-        "{RECORD_SELECT} {where_sql} ORDER BY d.issued_at DESC, d.created_at DESC, d.id DESC LIMIT ?5 OFFSET ?6"
+        "{RECORD_SELECT} {where_sql} ORDER BY d.issued_at DESC, d.created_at DESC, d.id DESC LIMIT ?7 OFFSET ?8"
     );
     let count_sql = format!(
         "SELECT COUNT(*) FROM dispensings d
          JOIN students s ON s.id = d.student_id
          LEFT JOIN diagnoses dg ON dg.id = d.diagnosis_id
          LEFT JOIN notes nt ON nt.id = d.note_id
-         LEFT JOIN grades gr ON gr.id = d.grade_id
+         LEFT JOIN grades gr ON gr.id = s.grade_id
          {where_sql}"
     );
 
@@ -476,7 +480,16 @@ AND (?3 = 0 OR d.sent_home = ?4)
         .map_err(|e| tr1(lang, Key::ErrPrepareJournal, e))?;
     let mut items = stmt
         .query_map(
-            params![search, pattern, filter_active, filter_value, limit, offset],
+            params![
+                search,
+                pattern,
+                filter_active,
+                filter_value,
+                student_active,
+                student_value,
+                limit,
+                offset
+            ],
             map_record,
         )
         .map_err(|e| tr1(lang, Key::ErrReadJournal, e))?
@@ -492,7 +505,14 @@ AND (?3 = 0 OR d.sent_home = ?4)
     let total: i64 = conn
         .query_row(
             &count_sql,
-            params![search, pattern, filter_active, filter_value],
+            params![
+                search,
+                pattern,
+                filter_active,
+                filter_value,
+                student_active,
+                student_value
+            ],
             |row| row.get(0),
         )
         .map_err(|e| tr1(lang, Key::ErrCountRecords, e))?;
@@ -701,6 +721,437 @@ pub fn delete_student_core(lang: Lang, conn: &Connection, id: i64) -> Result<(),
     }
 }
 
+fn set_student_grade(
+    lang: Lang,
+    tx: &Transaction<'_>,
+    student_id: i64,
+    grade_id: Option<i64>,
+) -> Result<(), String> {
+    tx.execute(
+        "UPDATE students SET grade_id = ?1 WHERE id = ?2",
+        params![grade_id, student_id],
+    )
+    .map_err(|e| tr1(lang, Key::ErrSaveStudentCard, e))?;
+    Ok(())
+}
+
+fn normalize_comment(value: Option<&str>) -> Option<String> {
+    let text = value?.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
+}
+
+fn replace_dict_links(
+    lang: Lang,
+    tx: &Transaction<'_>,
+    link_table: &str,
+    link_column: &str,
+    kind: DictKind,
+    student_id: i64,
+    values: &[String],
+) -> Result<(), String> {
+    tx.execute(
+        &format!("DELETE FROM {link_table} WHERE student_id = ?1"),
+        params![student_id],
+    )
+    .map_err(|e| tr1(lang, Key::ErrSaveStudentCard, e))?;
+
+    for value in values {
+        if let Some(dict_id) = find_or_create_dict(lang, tx, kind, value)? {
+            tx.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO {link_table} (student_id, {link_column}) VALUES (?1, ?2)"
+                ),
+                params![student_id, dict_id],
+            )
+            .map_err(|e| tr1(lang, Key::ErrSaveStudentCard, e))?;
+        }
+    }
+    Ok(())
+}
+
+fn fetch_student_dict_values(
+    lang: Lang,
+    conn: &Connection,
+    link_table: &str,
+    link_column: &str,
+    dict_table: &str,
+    student_id: i64,
+) -> Result<Vec<String>, String> {
+    let sql = format!(
+        "SELECT d.name FROM {link_table} l
+         JOIN {dict_table} d ON d.id = l.{link_column}
+         WHERE l.student_id = ?1"
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?;
+    let rows = stmt
+        .query_map(params![student_id], |row| row.get::<_, String>(0))
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?;
+    let mut values = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?;
+    values.sort_by(|a, b| az_compare(a, b));
+    Ok(values)
+}
+
+fn prepare_vaccinations(
+    lang: Lang,
+    values: &[StudentVaccination],
+) -> Result<Vec<StudentVaccination>, String> {
+    let mut result: Vec<StudentVaccination> = Vec::new();
+    let mut seen: Vec<(String, Option<String>)> = Vec::new();
+    for entry in values {
+        let name = normalize_display(&entry.name);
+        let performed_on = validate_vaccination_date(lang, entry.performed_on.as_deref())?;
+        if name.is_empty() {
+            if performed_on.is_some() {
+                return Err(tr(lang, Key::VaccinationNameRequired).to_string());
+            }
+            continue;
+        }
+        let norm = normalize_key(&name);
+        if seen
+            .iter()
+            .any(|(existing, date)| *existing == norm && *date == performed_on)
+        {
+            continue;
+        }
+        seen.push((norm, performed_on.clone()));
+        result.push(StudentVaccination { name, performed_on });
+    }
+    Ok(result)
+}
+
+fn replace_vaccinations(
+    lang: Lang,
+    tx: &Transaction<'_>,
+    student_id: i64,
+    values: &[StudentVaccination],
+) -> Result<(), String> {
+    tx.execute(
+        "DELETE FROM student_vaccinations WHERE student_id = ?1",
+        params![student_id],
+    )
+    .map_err(|e| tr1(lang, Key::ErrSaveStudentCard, e))?;
+    for vaccination in values {
+        if let Some(vaccination_id) =
+            find_or_create_dict(lang, tx, DictKind::Vaccination, &vaccination.name)?
+        {
+            tx.execute(
+                "INSERT INTO student_vaccinations (student_id, vaccination_id, performed_on)
+                 VALUES (?1, ?2, ?3)",
+                params![student_id, vaccination_id, vaccination.performed_on],
+            )
+            .map_err(|e| tr1(lang, Key::ErrSaveStudentCard, e))?;
+        }
+    }
+    Ok(())
+}
+
+fn fetch_student_vaccinations(
+    lang: Lang,
+    conn: &Connection,
+    student_id: i64,
+) -> Result<Vec<StudentVaccination>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT v.name, sv.performed_on
+             FROM student_vaccinations sv
+             JOIN vaccinations v ON v.id = sv.vaccination_id
+             WHERE sv.student_id = ?1",
+        )
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?;
+    let rows = stmt
+        .query_map(params![student_id], |row| {
+            Ok(StudentVaccination {
+                name: row.get(0)?,
+                performed_on: row.get(1)?,
+            })
+        })
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?;
+    let mut values = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?;
+    values.sort_by(|a, b| {
+        az_compare(&a.name, &b.name).then_with(|| match (&a.performed_on, &b.performed_on) {
+            (Some(left), Some(right)) => left.cmp(right),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        })
+    });
+    Ok(values)
+}
+
+pub fn student_card_core(lang: Lang, conn: &Connection, id: i64) -> Result<StudentCard, String> {
+    let mut card = conn
+        .query_row(
+            r#"
+            SELECT s.id, s.full_name, s.birth_date, gr.name, s.comment
+            FROM students s
+            LEFT JOIN grades gr ON gr.id = s.grade_id
+            WHERE s.id = ?1
+            "#,
+            params![id],
+            |row| {
+                Ok(StudentCard {
+                    student_id: row.get(0)?,
+                    full_name: row.get(1)?,
+                    birth_date: row.get(2)?,
+                    grade_name: row.get(3)?,
+                    comment: row.get(4)?,
+                    illnesses: Vec::new(),
+                    allergies: Vec::new(),
+                    vaccinations: Vec::new(),
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?
+        .ok_or_else(|| tr(lang, Key::StudentNotFound).to_string())?;
+    card.illnesses = fetch_student_dict_values(
+        lang,
+        conn,
+        "student_illnesses",
+        "illness_id",
+        "illnesses",
+        id,
+    )?;
+    card.allergies = fetch_student_dict_values(
+        lang,
+        conn,
+        "student_allergies",
+        "allergy_id",
+        "allergies",
+        id,
+    )?;
+    card.vaccinations = fetch_student_vaccinations(lang, conn, id)?;
+    Ok(card)
+}
+
+pub fn create_student_core(
+    lang: Lang,
+    conn: &mut Connection,
+    input: &SaveStudentCardInput,
+) -> Result<StudentCard, String> {
+    validate_student(lang, &input.full_name)?;
+    let display = normalize_display(&input.full_name);
+    let norm = normalize_key(&display);
+    let birth_date = validate_birth_date(lang, input.birth_date.as_deref())?;
+    let comment = normalize_comment(input.comment.as_deref());
+    let illnesses = normalize_values(&input.illnesses);
+    let allergies = normalize_values(&input.allergies);
+    let vaccinations = prepare_vaccinations(lang, &input.vaccinations)?;
+
+    let tx = conn
+        .transaction()
+        .map_err(|e| tr1(lang, Key::ErrBeginTransaction, e))?;
+    let conflict: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM students WHERE full_name_norm = ?1",
+            params![norm],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| tr1(lang, Key::ErrCheckUnique, e))?;
+    if conflict.is_some() {
+        return Err(tr(lang, Key::StudentExists).to_string());
+    }
+
+    let grade_id = find_or_create_dict(lang, &tx, DictKind::Grade, &input.grade)?;
+    tx.execute(
+        "INSERT INTO students (full_name, full_name_norm, birth_date, grade_id, comment)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![display, norm, birth_date, grade_id, comment],
+    )
+    .map_err(|e| tr1(lang, Key::ErrSaveStudentCard, e))?;
+    let id = tx.last_insert_rowid();
+    replace_dict_links(
+        lang,
+        &tx,
+        "student_illnesses",
+        "illness_id",
+        DictKind::Illness,
+        id,
+        &illnesses,
+    )?;
+    replace_dict_links(
+        lang,
+        &tx,
+        "student_allergies",
+        "allergy_id",
+        DictKind::Allergy,
+        id,
+        &allergies,
+    )?;
+    replace_vaccinations(lang, &tx, id, &vaccinations)?;
+    tx.commit()
+        .map_err(|e| tr1(lang, Key::ErrCommitTransaction, e))?;
+
+    student_card_core(lang, conn, id)
+}
+
+pub fn update_student_card_core(
+    lang: Lang,
+    conn: &mut Connection,
+    id: i64,
+    input: &SaveStudentCardInput,
+) -> Result<StudentCard, String> {
+    validate_student(lang, &input.full_name)?;
+    let display = normalize_display(&input.full_name);
+    let norm = normalize_key(&display);
+    let birth_date = validate_birth_date(lang, input.birth_date.as_deref())?;
+    let comment = normalize_comment(input.comment.as_deref());
+    let illnesses = normalize_values(&input.illnesses);
+    let allergies = normalize_values(&input.allergies);
+    let vaccinations = prepare_vaccinations(lang, &input.vaccinations)?;
+
+    let tx = conn
+        .transaction()
+        .map_err(|e| tr1(lang, Key::ErrBeginTransaction, e))?;
+    let exists: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM students WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?;
+    if exists.is_none() {
+        return Err(tr(lang, Key::StudentNotFound).to_string());
+    }
+    let conflict: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM students WHERE full_name_norm = ?1 AND id <> ?2",
+            params![norm, id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| tr1(lang, Key::ErrCheckUnique, e))?;
+    if conflict.is_some() {
+        return Err(tr(lang, Key::StudentExists).to_string());
+    }
+
+    let grade_id = find_or_create_dict(lang, &tx, DictKind::Grade, &input.grade)?;
+    tx.execute(
+        "UPDATE students
+         SET full_name = ?1, full_name_norm = ?2, birth_date = ?3, grade_id = ?4, comment = ?5
+         WHERE id = ?6",
+        params![display, norm, birth_date, grade_id, comment, id],
+    )
+    .map_err(|e| tr1(lang, Key::ErrSaveStudentCard, e))?;
+    replace_dict_links(
+        lang,
+        &tx,
+        "student_illnesses",
+        "illness_id",
+        DictKind::Illness,
+        id,
+        &illnesses,
+    )?;
+    replace_dict_links(
+        lang,
+        &tx,
+        "student_allergies",
+        "allergy_id",
+        DictKind::Allergy,
+        id,
+        &allergies,
+    )?;
+    replace_vaccinations(lang, &tx, id, &vaccinations)?;
+    tx.commit()
+        .map_err(|e| tr1(lang, Key::ErrCommitTransaction, e))?;
+
+    student_card_core(lang, conn, id)
+}
+
+pub fn list_student_cards_core(
+    lang: Lang,
+    conn: &Connection,
+    search: Option<&str>,
+) -> Result<Vec<StudentCard>, String> {
+    let key = normalize_key(search.unwrap_or(""));
+    let pattern = like_contains(&key);
+    let mut stmt = conn
+        .prepare(
+            r#"
+            SELECT s.id, s.full_name, s.birth_date, gr.name, s.comment
+            FROM students s
+            LEFT JOIN grades gr ON gr.id = s.grade_id
+            WHERE (?1 = '' OR s.full_name_norm LIKE ?2 ESCAPE '\')
+            ORDER BY s.full_name_norm ASC
+            "#,
+        )
+        .map_err(|e| tr1(lang, Key::ErrPrepareStudentList, e))?;
+    let rows = stmt
+        .query_map(params![key, pattern], |row| {
+            Ok(StudentCard {
+                student_id: row.get(0)?,
+                full_name: row.get(1)?,
+                birth_date: row.get(2)?,
+                grade_name: row.get(3)?,
+                comment: row.get(4)?,
+                illnesses: Vec::new(),
+                allergies: Vec::new(),
+                vaccinations: Vec::new(),
+            })
+        })
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?;
+    let mut cards = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?;
+    cards.sort_by(|a, b| az_compare(&a.full_name, &b.full_name));
+    for card in &mut cards {
+        card.illnesses = fetch_student_dict_values(
+            lang,
+            conn,
+            "student_illnesses",
+            "illness_id",
+            "illnesses",
+            card.student_id,
+        )?;
+        card.allergies = fetch_student_dict_values(
+            lang,
+            conn,
+            "student_allergies",
+            "allergy_id",
+            "allergies",
+            card.student_id,
+        )?;
+        card.vaccinations = fetch_student_vaccinations(lang, conn, card.student_id)?;
+    }
+    Ok(cards)
+}
+
+pub fn find_student_card_by_name_core(
+    lang: Lang,
+    conn: &Connection,
+    full_name: &str,
+) -> Result<Option<StudentCard>, String> {
+    let display = normalize_display(full_name);
+    if display.is_empty() {
+        return Ok(None);
+    }
+    let key = normalize_key(&display);
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM students WHERE full_name_norm = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| tr1(lang, Key::ErrReadStudentCard, e))?;
+    match id {
+        Some(id) => Ok(Some(student_card_core(lang, conn, id)?)),
+        None => Ok(None),
+    }
+}
+
 pub fn list_medications_core(
     lang: Lang,
     conn: &Connection,
@@ -825,7 +1276,7 @@ pub fn delete_medication_core(lang: Lang, conn: &Connection, id: i64) -> Result<
 mod tests {
     use super::*;
     use crate::db::open_memory;
-    use crate::dictionaries::{find_or_create_dict, update_dict_core};
+    use crate::dictionaries::{find_or_create_dict, list_dict_rows_core, update_dict_core};
 
     fn input(
         full_name: &str,
@@ -843,6 +1294,598 @@ mod tests {
             grade: "7А".to_string(),
             ..Default::default()
         }
+    }
+
+    fn card_input(full_name: &str) -> SaveStudentCardInput {
+        SaveStudentCardInput {
+            full_name: full_name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn create_student_without_visits_and_read_card() {
+        let mut conn = open_memory();
+        let created = create_student_core(
+            Lang::Ru,
+            &mut conn,
+            &SaveStudentCardInput {
+                full_name: "  Иван   Иванов ".to_string(),
+                birth_date: Some("2012-05-10".to_string()),
+                grade: "7A".to_string(),
+                comment: Some("  Аллергия на пыль\nнаблюдение  ".to_string()),
+                illnesses: vec![
+                    "Zökəm".to_string(),
+                    "Əzələ".to_string(),
+                    "Ağrı".to_string(),
+                    " ağrı ".to_string(),
+                ],
+                allergies: vec!["Toz".to_string()],
+                vaccinations: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(created.full_name, "Иван Иванов");
+        assert_eq!(created.birth_date.as_deref(), Some("2012-05-10"));
+        assert_eq!(created.grade_name.as_deref(), Some("7A"));
+        assert_eq!(
+            created.comment.as_deref(),
+            Some("Аллергия на пыль\nнаблюдение")
+        );
+        assert_eq!(created.illnesses, vec!["Ağrı", "Əzələ", "Zökəm"]);
+        assert_eq!(created.allergies, vec!["Toz"]);
+
+        let read = student_card_core(Lang::Ru, &conn, created.student_id).unwrap();
+        assert_eq!(read, created);
+        assert_eq!(
+            list_dict_rows_core(Lang::Ru, &conn, DictKind::Illness)
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn create_student_rejects_blank_and_duplicate_name() {
+        let mut conn = open_memory();
+
+        let error = create_student_core(Lang::Ru, &mut conn, &card_input("   ")).unwrap_err();
+        assert!(error.contains("Укажите ФИО"), "{error}");
+
+        create_student_core(Lang::Ru, &mut conn, &card_input("İnci Quliyeva")).unwrap();
+        let error =
+            create_student_core(Lang::Ru, &mut conn, &card_input("inci  quliyeva")).unwrap_err();
+        assert!(error.contains("уже существует"), "{error}");
+        assert_eq!(list_students_core(Lang::Ru, &conn, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn create_student_allows_empty_optional_fields() {
+        let mut conn = open_memory();
+        let card = create_student_core(
+            Lang::En,
+            &mut conn,
+            &SaveStudentCardInput {
+                full_name: "John Smith".to_string(),
+                birth_date: Some("   ".to_string()),
+                grade: "   ".to_string(),
+                comment: Some("   ".to_string()),
+                illnesses: vec!["  ".to_string()],
+                allergies: Vec::new(),
+                vaccinations: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        assert!(card.birth_date.is_none());
+        assert!(card.grade_name.is_none());
+        assert!(card.comment.is_none());
+        assert!(card.illnesses.is_empty());
+        assert!(card.allergies.is_empty());
+        assert!(list_dict_rows_core(Lang::En, &conn, DictKind::Grade)
+            .unwrap()
+            .is_empty());
+        assert!(list_dict_rows_core(Lang::En, &conn, DictKind::Illness)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn update_student_card_replaces_fields_and_links() {
+        let mut conn = open_memory();
+        let created = create_student_core(
+            Lang::Ru,
+            &mut conn,
+            &SaveStudentCardInput {
+                full_name: "Иван Иванов".to_string(),
+                birth_date: Some("2012-05-10".to_string()),
+                grade: "7A".to_string(),
+                comment: Some("Старый комментарий".to_string()),
+                illnesses: vec!["Qrip".to_string()],
+                allergies: vec!["Toz".to_string()],
+                vaccinations: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let updated = update_student_card_core(
+            Lang::Ru,
+            &mut conn,
+            created.student_id,
+            &SaveStudentCardInput {
+                full_name: "Пётр Петров".to_string(),
+                birth_date: Some("2013-01-02".to_string()),
+                grade: "8A".to_string(),
+                comment: Some("  Новый комментарий  ".to_string()),
+                illnesses: vec!["Angina".to_string(), " angina ".to_string()],
+                allergies: Vec::new(),
+                vaccinations: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(updated.student_id, created.student_id);
+        assert_eq!(updated.full_name, "Пётр Петров");
+        assert_eq!(updated.birth_date.as_deref(), Some("2013-01-02"));
+        assert_eq!(updated.grade_name.as_deref(), Some("8A"));
+        assert_eq!(updated.comment.as_deref(), Some("Новый комментарий"));
+        assert_eq!(updated.illnesses, vec!["Angina"]);
+        assert!(updated.allergies.is_empty());
+        assert_eq!(
+            student_card_core(Lang::Ru, &conn, created.student_id).unwrap(),
+            updated
+        );
+
+        let illness_names: Vec<String> = list_dict_rows_core(Lang::Ru, &conn, DictKind::Illness)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert!(illness_names.contains(&"Qrip".to_string()));
+        assert!(illness_names.contains(&"Angina".to_string()));
+        let allergy_names: Vec<String> = list_dict_rows_core(Lang::Ru, &conn, DictKind::Allergy)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(allergy_names, vec!["Toz"]);
+    }
+
+    #[test]
+    fn update_student_card_clears_optional_fields() {
+        let mut conn = open_memory();
+        let created = create_student_core(
+            Lang::Ru,
+            &mut conn,
+            &SaveStudentCardInput {
+                full_name: "Иван Иванов".to_string(),
+                birth_date: Some("2012-05-10".to_string()),
+                grade: "7A".to_string(),
+                comment: Some("Комментарий".to_string()),
+                illnesses: vec!["Qrip".to_string()],
+                allergies: vec!["Toz".to_string()],
+                vaccinations: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let cleared = update_student_card_core(
+            Lang::Ru,
+            &mut conn,
+            created.student_id,
+            &SaveStudentCardInput {
+                full_name: "Иван Иванов".to_string(),
+                birth_date: Some("  ".to_string()),
+                grade: "  ".to_string(),
+                comment: Some("  ".to_string()),
+                illnesses: Vec::new(),
+                allergies: Vec::new(),
+                vaccinations: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        assert!(cleared.birth_date.is_none());
+        assert!(cleared.grade_name.is_none());
+        assert!(cleared.comment.is_none());
+        assert!(cleared.illnesses.is_empty());
+        assert!(cleared.allergies.is_empty());
+        assert_eq!(
+            student_card_core(Lang::Ru, &conn, created.student_id).unwrap(),
+            cleared
+        );
+        assert_eq!(
+            list_dict_rows_core(Lang::Ru, &conn, DictKind::Illness)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn update_student_card_rejects_conflict_and_invalid_date() {
+        let mut conn = open_memory();
+        let first = create_student_core(Lang::Ru, &mut conn, &card_input("Иван Иванов")).unwrap();
+        create_student_core(Lang::Ru, &mut conn, &card_input("Мария Петрова")).unwrap();
+
+        let error = update_student_card_core(
+            Lang::Ru,
+            &mut conn,
+            first.student_id,
+            &card_input("мария  петрова"),
+        )
+        .unwrap_err();
+        assert!(error.contains("уже существует"), "{error}");
+        assert_eq!(
+            student_card_core(Lang::Ru, &conn, first.student_id).unwrap(),
+            first
+        );
+
+        let mut invalid = card_input("Иван Иванов");
+        invalid.birth_date = Some("2999-01-01".to_string());
+        let error =
+            update_student_card_core(Lang::Ru, &mut conn, first.student_id, &invalid).unwrap_err();
+        assert!(error.contains("будущем"), "{error}");
+        assert_eq!(
+            student_card_core(Lang::Ru, &conn, first.student_id).unwrap(),
+            first
+        );
+    }
+
+    #[test]
+    fn visit_grade_syncs_card_and_all_visits() {
+        let mut conn = open_memory();
+        let visit_input = |grade: &str| CreateDispensingInput {
+            full_name: "Иван Иванов".to_string(),
+            medications: Vec::new(),
+            issued_at: "2026-12-10T09:15:00".to_string(),
+            grade: grade.to_string(),
+            ..Default::default()
+        };
+
+        let first = create_dispensing_core(Lang::Ru, &mut conn, &visit_input("7A")).unwrap();
+        assert_eq!(
+            student_card_core(Lang::Ru, &conn, first.student_id)
+                .unwrap()
+                .grade_name
+                .as_deref(),
+            Some("7A")
+        );
+
+        let second = create_dispensing_core(Lang::Ru, &mut conn, &visit_input("8A")).unwrap();
+        assert_eq!(
+            student_card_core(Lang::Ru, &conn, first.student_id)
+                .unwrap()
+                .grade_name
+                .as_deref(),
+            Some("8A")
+        );
+        assert_eq!(
+            fetch_dispensing(Lang::Ru, &conn, first.id)
+                .unwrap()
+                .grade_name,
+            "8A"
+        );
+        assert_eq!(
+            fetch_dispensing(Lang::Ru, &conn, second.id)
+                .unwrap()
+                .grade_name,
+            "8A"
+        );
+
+        let mut card_update = card_input("Иван Иванов");
+        card_update.grade = "10A".to_string();
+        update_student_card_core(Lang::Ru, &mut conn, first.student_id, &card_update).unwrap();
+        assert_eq!(
+            fetch_dispensing(Lang::Ru, &conn, first.id)
+                .unwrap()
+                .grade_name,
+            "10A"
+        );
+        assert_eq!(
+            fetch_dispensing(Lang::Ru, &conn, second.id)
+                .unwrap()
+                .grade_name,
+            "10A"
+        );
+        assert_eq!(
+            student_card_core(Lang::Ru, &conn, first.student_id)
+                .unwrap()
+                .grade_name
+                .as_deref(),
+            Some("10A")
+        );
+
+        update_dispensing_core(Lang::Ru, &mut conn, first.id, &visit_input("11A")).unwrap();
+        assert_eq!(
+            student_card_core(Lang::Ru, &conn, first.student_id)
+                .unwrap()
+                .grade_name
+                .as_deref(),
+            Some("11A")
+        );
+        assert_eq!(
+            fetch_dispensing(Lang::Ru, &conn, second.id)
+                .unwrap()
+                .grade_name,
+            "11A"
+        );
+
+        let mut clear = card_input("Иван Иванов");
+        clear.grade = "   ".to_string();
+        update_student_card_core(Lang::Ru, &mut conn, first.student_id, &clear).unwrap();
+        assert!(student_card_core(Lang::Ru, &conn, first.student_id)
+            .unwrap()
+            .grade_name
+            .is_none());
+        assert_eq!(
+            fetch_dispensing(Lang::Ru, &conn, first.id)
+                .unwrap()
+                .grade_name,
+            "",
+            "класс один для карточки и визитов, очистка видна везде"
+        );
+    }
+
+    #[test]
+    fn card_rename_reflects_in_visits() {
+        let mut conn = open_memory();
+        let visit = create_dispensing_core(
+            Lang::Ru,
+            &mut conn,
+            &input("Иван Иванов", "Анальгин", 1, "2026-12-10T09:15:00"),
+        )
+        .unwrap();
+
+        update_student_card_core(
+            Lang::Ru,
+            &mut conn,
+            visit.student_id,
+            &card_input("Пётр Петров"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            fetch_dispensing(Lang::Ru, &conn, visit.id)
+                .unwrap()
+                .full_name,
+            "Пётр Петров"
+        );
+    }
+
+    #[test]
+    fn list_student_cards_returns_cards_sorted_and_filtered() {
+        let mut conn = open_memory();
+        create_student_core(
+            Lang::Ru,
+            &mut conn,
+            &SaveStudentCardInput {
+                full_name: "Борис Петров".to_string(),
+                birth_date: Some("2011-03-04".to_string()),
+                grade: "8A".to_string(),
+                comment: Some("Комментарий".to_string()),
+                illnesses: vec!["Qrip".to_string()],
+                allergies: vec!["Toz".to_string()],
+                vaccinations: vec![StudentVaccination {
+                    name: "BCG".to_string(),
+                    performed_on: Some("2012-05-10".to_string()),
+                }],
+            },
+        )
+        .unwrap();
+        let anna = create_student_core(
+            Lang::Ru,
+            &mut conn,
+            &SaveStudentCardInput {
+                full_name: "Анна Иванова".to_string(),
+                birth_date: None,
+                grade: String::new(),
+                comment: None,
+                illnesses: Vec::new(),
+                allergies: Vec::new(),
+                vaccinations: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let all = list_student_cards_core(Lang::Ru, &conn, None).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].full_name, "Анна Иванова");
+        assert_eq!(all[0].student_id, anna.student_id);
+        assert!(all[0].birth_date.is_none());
+        assert_eq!(all[1].full_name, "Борис Петров");
+        assert_eq!(all[1].illnesses, vec!["Qrip"]);
+        assert_eq!(all[1].allergies, vec!["Toz"]);
+        assert_eq!(
+            all[1].vaccinations,
+            vec![StudentVaccination {
+                name: "BCG".to_string(),
+                performed_on: Some("2012-05-10".to_string()),
+            }]
+        );
+
+        let found = list_student_cards_core(Lang::Ru, &conn, Some("борис")).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].full_name, "Борис Петров");
+        assert!(list_student_cards_core(Lang::Ru, &conn, Some("нет такого"))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn find_student_card_by_name_folds_case_and_spaces() {
+        let mut conn = open_memory();
+        let created = create_student_core(
+            Lang::Ru,
+            &mut conn,
+            &SaveStudentCardInput {
+                full_name: "İnci Quliyeva".to_string(),
+                birth_date: Some("2012-05-10".to_string()),
+                grade: "7A".to_string(),
+                comment: None,
+                illnesses: Vec::new(),
+                allergies: Vec::new(),
+                vaccinations: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let found = find_student_card_by_name_core(Lang::Ru, &conn, "inci  quliyeva")
+            .unwrap()
+            .unwrap();
+        assert_eq!(found, created);
+        assert_eq!(found.grade_name.as_deref(), Some("7A"));
+        assert!(
+            find_student_card_by_name_core(Lang::Ru, &conn, "Другой Ученик")
+                .unwrap()
+                .is_none()
+        );
+        assert!(find_student_card_by_name_core(Lang::Ru, &conn, "   ")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn student_card_vaccinations_store_multiple_entries_and_optional_dates() {
+        let mut conn = open_memory();
+        let created = create_student_core(
+            Lang::Ru,
+            &mut conn,
+            &SaveStudentCardInput {
+                full_name: "Иван Иванов".to_string(),
+                vaccinations: vec![
+                    StudentVaccination {
+                        name: "BCG".to_string(),
+                        performed_on: Some("2012-05-10".to_string()),
+                    },
+                    StudentVaccination {
+                        name: "Qrip".to_string(),
+                        performed_on: None,
+                    },
+                    StudentVaccination {
+                        name: "Qrip".to_string(),
+                        performed_on: Some("2020-12-01".to_string()),
+                    },
+                    StudentVaccination {
+                        name: " BCG ".to_string(),
+                        performed_on: Some("2012-05-10".to_string()),
+                    },
+                    StudentVaccination {
+                        name: "   ".to_string(),
+                        performed_on: None,
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            created.vaccinations,
+            vec![
+                StudentVaccination {
+                    name: "BCG".to_string(),
+                    performed_on: Some("2012-05-10".to_string()),
+                },
+                StudentVaccination {
+                    name: "Qrip".to_string(),
+                    performed_on: Some("2020-12-01".to_string()),
+                },
+                StudentVaccination {
+                    name: "Qrip".to_string(),
+                    performed_on: None,
+                },
+            ]
+        );
+        assert_eq!(
+            list_dict_rows_core(Lang::Ru, &conn, DictKind::Vaccination)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            student_card_core(Lang::Ru, &conn, created.student_id).unwrap(),
+            created
+        );
+
+        let updated = update_student_card_core(
+            Lang::Ru,
+            &mut conn,
+            created.student_id,
+            &SaveStudentCardInput {
+                full_name: "Иван Иванов".to_string(),
+                vaccinations: vec![StudentVaccination {
+                    name: "АКДС".to_string(),
+                    performed_on: None,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            updated.vaccinations,
+            vec![StudentVaccination {
+                name: "АКДС".to_string(),
+                performed_on: None,
+            }]
+        );
+        assert_eq!(
+            list_dict_rows_core(Lang::Ru, &conn, DictKind::Vaccination)
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn student_card_vaccination_date_requires_name_and_valid_past_date() {
+        let mut conn = open_memory();
+        let mut input = card_input("Иван Иванов");
+
+        input.vaccinations = vec![StudentVaccination {
+            name: "   ".to_string(),
+            performed_on: Some("2020-01-01".to_string()),
+        }];
+        assert_eq!(
+            create_student_core(Lang::Ru, &mut conn, &input).unwrap_err(),
+            "Укажите название прививки"
+        );
+
+        input.vaccinations = vec![StudentVaccination {
+            name: "BCG".to_string(),
+            performed_on: Some("2999-01-01".to_string()),
+        }];
+        assert_eq!(
+            create_student_core(Lang::Ru, &mut conn, &input).unwrap_err(),
+            "Дата прививки не может быть в будущем"
+        );
+
+        input.vaccinations = vec![StudentVaccination {
+            name: "BCG".to_string(),
+            performed_on: Some("31.02.2020".to_string()),
+        }];
+        assert_eq!(
+            create_student_core(Lang::Ru, &mut conn, &input).unwrap_err(),
+            "Некорректная дата прививки"
+        );
+
+        assert!(list_student_cards_core(Lang::Ru, &conn, Some("Иван"))
+            .unwrap()
+            .is_empty());
+        assert!(list_dict_rows_core(Lang::Ru, &conn, DictKind::Vaccination)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn missing_student_card_returns_localized_error() {
+        let mut conn = open_memory();
+        let error = student_card_core(Lang::Ru, &conn, 999).unwrap_err();
+        assert!(error.contains("не найден"), "{error}");
+        let error =
+            update_student_card_core(Lang::Ru, &mut conn, 999, &card_input("Иван")).unwrap_err();
+        assert!(error.contains("не найден"), "{error}");
     }
 
     #[test]
@@ -989,6 +2032,7 @@ mod tests {
             &DispensingFilter {
                 sent_home: None,
                 search: None,
+                student_id: None,
                 limit: Some(2),
                 offset: Some(2),
             },
@@ -1020,6 +2064,7 @@ mod tests {
             &DispensingFilter {
                 sent_home: None,
                 search: Some("50%".to_string()),
+                student_id: None,
                 limit: None,
                 offset: None,
             },
@@ -1034,6 +2079,7 @@ mod tests {
             &DispensingFilter {
                 sent_home: None,
                 search: Some("_".to_string()),
+                student_id: None,
                 limit: None,
                 offset: None,
             },
@@ -1047,6 +2093,7 @@ mod tests {
             &DispensingFilter {
                 sent_home: None,
                 search: Some("иван иванов".to_string()),
+                student_id: None,
                 limit: None,
                 offset: None,
             },
@@ -1435,6 +2482,124 @@ mod tests {
         assert_eq!(only_home.total, 1);
         assert_eq!(only_home.items.len(), 1);
         assert_eq!(only_home.items[0].full_name, "Иван Иванов");
+    }
+
+    #[test]
+    fn list_filters_by_student_and_combines_with_other_filters() {
+        let mut conn = open_memory();
+        let first_visit = create_dispensing_core(
+            Lang::Az,
+            &mut conn,
+            &CreateDispensingInput {
+                full_name: "Иван Иванов".to_string(),
+                medications: vec![CreateMedicationLine {
+                    medication_name: "Анальгин".to_string(),
+                    quantity: 1,
+                }],
+                issued_at: "2026-12-10T09:15:00".to_string(),
+                grade: "7А".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let sent_home = create_dispensing_core(
+            Lang::Az,
+            &mut conn,
+            &CreateDispensingInput {
+                full_name: "Иван Иванов".to_string(),
+                medications: vec![CreateMedicationLine {
+                    medication_name: "Аспирин".to_string(),
+                    quantity: 1,
+                }],
+                issued_at: "2026-12-12T09:15:00".to_string(),
+                grade: "7А".to_string(),
+                sent_home: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let other = create_dispensing_core(
+            Lang::Az,
+            &mut conn,
+            &CreateDispensingInput {
+                full_name: "Пётр Петров".to_string(),
+                medications: vec![CreateMedicationLine {
+                    medication_name: "Аспирин".to_string(),
+                    quantity: 1,
+                }],
+                issued_at: "2026-12-11T09:15:00".to_string(),
+                grade: "8А".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let by_student = list_dispensings_core(
+            Lang::Az,
+            &conn,
+            &DispensingFilter {
+                student_id: Some(first_visit.student_id),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_student.total, 2);
+        assert_eq!(by_student.items.len(), 2);
+        assert_eq!(by_student.items[0].id, sent_home.id);
+        assert_eq!(by_student.items[1].id, first_visit.id);
+
+        let home_for_student = list_dispensings_core(
+            Lang::Az,
+            &conn,
+            &DispensingFilter {
+                student_id: Some(first_visit.student_id),
+                sent_home: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(home_for_student.total, 1);
+        assert_eq!(home_for_student.items[0].id, sent_home.id);
+
+        let search_for_student = list_dispensings_core(
+            Lang::Az,
+            &conn,
+            &DispensingFilter {
+                student_id: Some(first_visit.student_id),
+                search: Some("аспирин".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(search_for_student.total, 1);
+        assert_eq!(search_for_student.items[0].id, sent_home.id);
+
+        let other_student = list_dispensings_core(
+            Lang::Az,
+            &conn,
+            &DispensingFilter {
+                student_id: Some(other.student_id),
+                search: Some("иван".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(other_student.total, 0);
+
+        let page = list_dispensings_core(
+            Lang::Az,
+            &conn,
+            &DispensingFilter {
+                student_id: Some(first_visit.student_id),
+                limit: Some(1),
+                offset: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, first_visit.id);
     }
 
     #[test]

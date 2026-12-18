@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatDisplayDate, parseDisplayDate, todayIso } from "../dates";
+  import { floating } from "../floating";
   import { calendarMonth, calendarWeekdays } from "../i18n/calendar";
   import { t } from "../i18n/index.svelte";
 
@@ -10,11 +11,14 @@
     invalid?: boolean;
     ariaLabel: string;
     onSelect: (value: string) => void;
+    /** Сырой текст поля: позволяет форме показать ошибку неполной или несуществующей даты. */
+    onRawInput?: (raw: string) => void;
   }
 
-  let { id, value, invalid = false, ariaLabel, onSelect }: Props = $props();
+  let { id, value, invalid = false, ariaLabel, onSelect, onRawInput }: Props = $props();
 
   const pad2 = (n: number) => String(n).padStart(2, "0");
+  const MIN_YEAR = 1900;
 
   let open = $state(false);
   let draft = $state("");
@@ -28,7 +32,15 @@
     draft = formatDisplayDate(value);
   });
 
-  let monthLabel = $derived(capitalize(`${calendarMonth(viewMonth)} ${viewYear}`));
+  let months = $derived(
+    Array.from({ length: 12 }, (_, index) => capitalize(calendarMonth(index))),
+  );
+
+  let years = $derived.by(() => {
+    const maxYear = Math.max(new Date().getFullYear(), viewYear);
+    const minYear = Math.min(MIN_YEAR, viewYear);
+    return Array.from({ length: maxYear - minYear + 1 }, (_, index) => maxYear - index);
+  });
 
   let weekdays = $derived(calendarWeekdays());
 
@@ -56,9 +68,10 @@
   }
 
   function openCalendar() {
-    const base = parseDisplayDate(draft) ?? value;
-    viewYear = Number(base.slice(0, 4));
-    viewMonth = Number(base.slice(5, 7)) - 1;
+    const base = parseDisplayDate(draft) ?? value ?? "";
+    const fallback = /^\d{4}-\d{2}-\d{2}$/.test(base) ? base : todayIso();
+    viewYear = Number(fallback.slice(0, 4));
+    viewMonth = Number(fallback.slice(5, 7)) - 1;
     open = true;
   }
 
@@ -78,6 +91,7 @@
 
   function choose(iso: string) {
     if (iso > todayIso()) return;
+    onRawInput?.(formatDisplayDate(iso));
     onSelect(iso);
     draft = formatDisplayDate(iso);
     open = false;
@@ -86,6 +100,7 @@
   function onInput(event: Event) {
     draft = (event.currentTarget as HTMLInputElement).value;
     const iso = parseDisplayDate(draft);
+    onRawInput?.(draft);
     if (iso) onSelect(iso);
   }
 
@@ -131,7 +146,12 @@
   </div>
 
   {#if open}
-    <div class="calendar" role="dialog" aria-label={t("calendar.pick")}>
+    <div
+      class="calendar"
+      role="dialog"
+      aria-label={t("calendar.pick")}
+      use:floating={{ anchor: root, gap: 8 }}
+    >
       <header class="calendar-head">
         <button
           type="button"
@@ -141,7 +161,30 @@
         >
           ‹
         </button>
-        <span class="month">{monthLabel}</span>
+        <span class="calendar-selects">
+          <span class="select-wrap month-select">
+            <select
+              class="select"
+              aria-label={t("calendar.monthSelect")}
+              bind:value={viewMonth}
+            >
+              {#each months as label, index (index)}
+                <option value={index}>{label}</option>
+              {/each}
+            </select>
+          </span>
+          <span class="select-wrap year-select">
+            <select
+              class="select"
+              aria-label={t("calendar.yearSelect")}
+              bind:value={viewYear}
+            >
+              {#each years as year (year)}
+                <option value={year}>{year}</option>
+              {/each}
+            </select>
+          </span>
+        </span>
         <button
           type="button"
           class="nav"
@@ -224,11 +267,11 @@
   }
 
   .calendar {
-    position: absolute;
-    top: calc(100% + 8px);
-    left: 0;
+    position: fixed;
     z-index: 40;
     width: 268px;
+    max-height: 100vh;
+    overflow-y: auto;
     padding: 12px;
     background: var(--white);
     border: 1px solid var(--border);
@@ -239,15 +282,68 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 4px;
     margin-bottom: 8px;
   }
 
-  .month {
+  .calendar-selects {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .select-wrap {
+    position: relative;
+    display: inline-flex;
+    min-width: 0;
+  }
+
+  .select-wrap::after {
+    content: "▾";
+    position: absolute;
+    top: 50%;
+    right: 8px;
+    font-size: 10px;
+    line-height: 1;
+    color: var(--ink-secondary);
+    pointer-events: none;
+    transform: translateY(-50%);
+  }
+
+  .month-select {
+    flex: 1 1 auto;
+  }
+
+  .year-select {
+    flex: 0 0 auto;
+  }
+
+  .select {
+    min-width: 0;
+    height: 28px;
+    padding: 0 22px 0 6px;
+    font: inherit;
     font-size: 14px;
     font-weight: 600;
     letter-spacing: -0.01em;
     color: var(--ink);
+    background: var(--white);
+    border: 1px solid transparent;
+    border-radius: var(--radius-input);
+    appearance: none;
+    cursor: pointer;
+  }
+
+  .select:hover {
+    border-color: var(--border);
+  }
+
+  .select:focus-visible {
+    outline: 2px solid var(--focus-blue);
+    outline-offset: 1px;
   }
 
   .nav {
